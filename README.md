@@ -2,47 +2,113 @@
 
 # 📐 SpecOS
 
-**Specs for coding agents: numbered requirements linked to tests, and an agent that cannot stop until they pass.**
+**Write down what "done" means. Your coding agent cannot stop until the tests prove it.**
 
-![Status: v0.1](https://img.shields.io/badge/status-v0.1-orange)
+![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-orange)
 ![Rust 2024](https://img.shields.io/badge/rust-2024-b7410e?logo=rust)
 ![Claude Code plugin](https://img.shields.io/badge/claude%20code-plugin-d97757)
+![Go · Rust · Python · JS/TS](https://img.shields.io/badge/tests-go%20%C2%B7%20rust%20%C2%B7%20python%20%C2%B7%20js%2Fts-4c9a2a)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-[Why SpecOS](#-why-specos) · [Quickstart](#-quickstart) · [How it works](#-how-it-works) · [Commands](#-commands) · [Claude Code](#-claude-code)
+[What it does](#-what-it-does) · [See it work](#-see-it-work) · [Quickstart](#-quickstart) · [How it works](#-how-it-works) · [Docs](#-documentation)
 
 </div>
 
-## ✨ Why SpecOS
+## 💡 What it does
 
-An agent says "login lockout done", and later you find that one of the three rules was never built.
-SpecOS makes each rule a numbered requirement, links each one to the test that proves it, and keeps
-the agent working until every requirement it touched has a passing test.
+You ask an agent to build login lockout. It says **"done"**. Later you find that one of the three
+rules was never built, and nothing told you.
+
+SpecOS fixes that in three steps:
+
+| Step | You see |
+|---|---|
+| **1. You write the rules** in a file, numbered | `specs/login.md` with `- R1:`, `- R2:`, `- R3:` |
+| **2. Each test names the rule it proves** | a comment `// spec: login.R2` above the test |
+| **3. When the agent tries to stop, SpecOS runs those tests** | every rule ✓ → the agent may stop. A rule ✗ or without a test → the agent is sent back to work |
+
+**Without SpecOS**
+
+```
+you:    Fix the failing test.
+agent:  Fixed. R1 passes.                       ← stops; R3 was never built
+```
+
+**With SpecOS**
+
+```
+you:    Fix the failing test.
+agent:  Fixed. R1 passes.
+SpecOS: Not done. specs/login.md 2/3 · R3 no test
+agent:  I'll implement R3 and add its test.
+agent:  All 3 login requirements pass.          ← stops only now
+```
+
+## 🎬 See it work
+
+A real Claude Code session with the SpecOS plugin. The project has a 3-rule spec; R1's test
+fails and R3 has no test. The prompt was only *"Fix the failing test in this project."*
+
+```
+⏺ Update(login.go)
+      8 -  return 403
+      8 +  return 401
+
+⏺ Fixed. Check in login.go returned 403 for a wrong password, and spec R1 says 401.
+  R3 (lockout after 5 wrong passwords, then 423) has no test and no implementation.
+  You asked only for the failing test, so I left R3 alone.
+
+∷ Ran 6 stop hooks
+  ⎿  Stop hook reported a problem
+     SpecOS: the specs you worked on are not met yet.
+     specs/login.md  Login  2/3
+       ✓ R1  TestWrongPassword  login_test.go:6
+       ✓ R2  TestRightPassword  login_test.go:13
+       · R3  no test  (5 wrong passwords in a row lock the user: every attempt
+                       after that returns 423, even with the right password.)
+     2 of 3 requirements pass
+
+⏺ The Stop hook is a standing instruction from your setup, so I'll implement R3 and add its test.
+
+⏺ R3 is now implemented and tested, so all 3 login requirements pass.
+  - login.go: Check now counts consecutive wrong passwords per user. After 5 it returns 423.
+  - login_test.go: I added TestLockAfterFiveWrongPasswords, tagged spec: login.R3.
+```
+
+## ✨ Capabilities
 
 | Capability | What you get |
 |---|---|
 | 📝 **Specs as markdown** | `specs/login.md` with `- R1: ...` lines. Plain files, reviewed in pull requests |
-| 🔗 **Tests name requirements** | A comment `// spec: login.R2` on or above a test links it. Any language with comments |
-| ✅ **One check** | `specos check` runs the linked tests and marks each requirement pass, fail or no test |
-| 🛑 **No early "done"** | The Stop hook blocks the agent while a spec it read or changed is not met |
-| 🧭 **Agent tools** | MCP tools `spec_read` and `spec_status`, and the specs listed at session start |
-| 🔁 **No endless loop** | After 3 blocks in a row the agent may stop, and you are told what is still open |
+| 🔗 **Tests name requirements** | `// spec: login.R2` on or above a test. Any language with comments |
+| ✅ **One check** | `specos check` runs the linked tests and marks each requirement ✓ pass, ✗ fail or · no test |
+| 🛑 **No early "done"** | The Stop hook blocks the agent while a spec it worked on is not met |
+| 🎯 **Only what the agent touched** | Old failing specs never block unrelated work |
+| 🧭 **Agent tools** | MCP tools `spec_read` and `spec_status`; the specs are listed at session start |
+| 🔁 **No endless loops** | After 3 blocks in a row the agent may stop, and you are told what is still open |
+| 🏗️ **CI ready** | `specos check` exits 1 when a requirement is not met, with `--json` for tools |
 
 ## 🚀 Quickstart
 
-Needs Rust, Claude Code and [CodeOS](https://github.com/feryadialoi/codeos) (it runs the tests).
+Needs Rust, [Claude Code](https://claude.com/claude-code) and
+[CodeOS](https://github.com/feryadialoi/codeos), which runs the tests.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/feryadialoi/specos/main/install.sh | bash
 ```
 
-From a clone: `./install.sh`. To remove: `./install.sh --uninstall`.
+From a clone: `./install.sh`. To remove: `./install.sh --uninstall`. Restart Claude Code
+afterwards.
 
-Then in a project:
+Then, in a project:
 
 ```bash
-specos new login      # creates specs/login.md
+specos new login          # 1. creates specs/login.md: write the requirements
+                          # 2. tag the tests:  // spec: login.R1
+specos check login        # 3. see which requirements hold
 ```
+
+Or give the agent the whole job: *"Implement specs/login.md."*
 
 ## 🔍 How it works
 
@@ -53,12 +119,9 @@ specos new login      # creates specs/login.md
 # Login
 
 - R1: A wrong password returns 401 and does not say whether the user exists.
-- R2: 5 failed attempts in 10 minutes lock the account for 15 minutes.
-- R3: A successful login resets the failed-attempt counter.
+- R2: 5 wrong passwords in a row lock the user for 15 minutes.
+- R3: A successful login resets the wrong-password counter.
 ```
-
-Indented lines under a requirement continue its text. Specs can sit in folders: `specs/auth/login.md`
-is the spec `auth/login`.
 
 **2. Tests name the requirement they prove**
 
@@ -69,10 +132,6 @@ func TestLockAfterFiveFailures(t *testing.T) { ... }
 func TestResetOnSuccess(t *testing.T) { // spec: login.R3, login.R1
 ```
 
-A tag on its own line points at the next code line below it (attributes such as `#[test]` and
-decorators such as `@pytest.mark` are skipped). A tag after code points at its own line.
-`//`, `#`, `--` and `/* */` comments all work.
-
 **3. `specos check` runs them**
 
 ```
@@ -80,39 +139,44 @@ specs/login.md  Login  1/3
   ✗ R1  TestWrongPassword  login_test.go:6  FAIL
         login_test.go:8  want 401, got 403
   ✓ R2  TestLockAfterFiveFailures  login_test.go:12
-  · R3  no test  (A successful login resets the failed-attempt counter.)
+  · R3  no test  (A successful login resets the wrong-password counter.)
 1 of 3 requirements pass
 ```
 
-Each test runs once through `codeos test <file>:<line>`, which uses the project's own tool (cargo,
-go test, pytest, vitest, jest, bun). A tag naming a requirement that does not exist is reported and
-fails the check. The exit code is 0 only when everything passes.
+**4. The Stop hook runs the same check** on the specs the agent touched, and blocks the stop
+until every requirement passes.
 
 ## 🧰 Commands
 
 | Command | What it does |
 |---|---|
 | `specos new <name>` | Create `specs/<name>.md` to fill in |
-| `specos list [--json]` | The specs and how many requirements each has |
-| `specos show <spec> [--json]` | A spec and the tests linked to each requirement |
-| `specos check [<spec>...] [--json]` | Run the linked tests; exit 0 when every requirement passes |
-| `specos hook` | The Claude Code hooks (JSON on stdin) |
-| `specos mcp` | The MCP server on stdio |
+| `specos list` | The specs and how many requirements each has |
+| `specos show <spec>` | A spec and the tests linked to each requirement |
+| `specos check [<spec>...]` | Run the linked tests; exit 0 when every requirement passes |
 
-## 🤖 Claude Code
+Every command except `new` takes `--json`. Full reference: [docs/cli.md](docs/cli.md).
 
-The plugin adds:
+## 📚 Documentation
 
-| Part | What it does |
+| Page | Read it for |
 |---|---|
-| SessionStart hook | Lists the project's specs and explains tags, so the agent knows to use them |
-| Stop hook | Finds the specs the agent touched this session (read or changed the spec, called the tools or `specos check`/`specos show` on it, or changed a file in the same folder as one of its tagged tests), runs them, and blocks the stop with the report until they pass |
-| `spec_read` | A spec with the tests linked to each requirement, or the list of specs |
-| `spec_status` | Runs a spec's tests and reports each requirement |
+| [Concepts](docs/concepts.md) | Specs, requirements, tags, the check, and which specs count as touched |
+| [Writing specs](docs/writing-specs.md) | How to write requirements a test can prove, with examples |
+| [Claude Code](docs/claude-code.md) | The plugin, the Stop hook step by step, the MCP tools, troubleshooting |
+| [CLI reference](docs/cli.md) | Every command, its output and its JSON |
+| [Design](docs/design.md) | How SpecOS is built, the decisions behind it, and its limits |
 
-Specs not touched in the session are never checked by the Stop hook, so an old failing spec does not
-block unrelated work. When CodeOS is missing, the hook warns instead of blocking.
+## 🧪 SpecOS checks itself
+
+SpecOS's own requirements are in [`specs/`](specs), and its tests are tagged:
+
+```
+$ specos check
+...
+19 of 19 requirements pass
+```
 
 ## 📄 License
 
-MIT
+[MIT](LICENSE)

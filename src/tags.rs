@@ -135,6 +135,14 @@ fn next_code_line(lines: &[&str], from: usize) -> Option<usize> {
 /// `it("name"`, `test("name"`.
 pub fn test_name(line: &str) -> Option<String> {
     let t = line.trim();
+    // A Bend law: `law limit_zero:`.
+    if let Some(rest) = t.strip_prefix("law ") {
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        return (!name.is_empty()).then_some(name);
+    }
     for key in ["fn ", "func ", "def "] {
         if let Some(at) = t.find(key) {
             let rest = &t[at + key.len()..];

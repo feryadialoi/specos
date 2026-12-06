@@ -1,3 +1,4 @@
+mod bend;
 mod check;
 mod hook;
 mod mcp;

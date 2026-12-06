@@ -4,12 +4,14 @@
 //! the specs the agent touched this session and blocks the stop while one of their
 //! requirements fails or has no test.
 
+use crate::bend;
 use crate::check::{self, Runner};
 use crate::session::{changed_files_specs, touched_specs};
 use crate::snapshot;
 use crate::spec::{self, Spec};
 use crate::tags;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// After this many blocks in a row the agent may stop anyway, so a requirement it cannot
@@ -33,13 +35,15 @@ pub fn handle(input: &str, runner: &dyn Runner, state_dir: &Path) -> Option<Valu
             // A resumed or compacted session keeps its first snapshot, so changes made
             // before the compaction still count.
             let file = snapshot_file(&input, state_dir);
+            let files = snapshot::take(&root);
             if !file.exists() {
-                snapshot::save(&file, &snapshot::take(&root));
+                snapshot::save(&file, &files);
             }
+            let law_dirs = bend::law_folders(files.keys().map(String::as_str));
             Some(json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "additionalContext": session_start(&specs),
+                "additionalContext": session_start(&specs, &law_dirs),
             }
             }))
         }
@@ -48,7 +52,7 @@ pub fn handle(input: &str, runner: &dyn Runner, state_dir: &Path) -> Option<Valu
     }
 }
 
-fn session_start(specs: &[Spec]) -> String {
+fn session_start(specs: &[Spec], law_dirs: &BTreeSet<String>) -> String {
     let list: Vec<String> = specs
         .iter()
         .map(|s| {
@@ -60,7 +64,7 @@ fn session_start(specs: &[Spec]) -> String {
             )
         })
         .collect();
-    format!(
+    let mut text = format!(
         "This project has SpecOS specs in specs/:\n{}\n\n\
          A spec lists numbered requirements (`- R1: ...`). A test proves a requirement when a \
          comment `spec: <spec>.<id>` (such as `// spec: login.R2`) sits on or right above it. \
@@ -68,7 +72,31 @@ fn session_start(specs: &[Spec]) -> String {
          When you read or change a spec, or change a file with its tags, you cannot finish \
          until each of its requirements has a passing test.",
         list.join("\n")
-    )
+    );
+    if !law_dirs.is_empty() {
+        let dirs: Vec<String> = law_dirs
+            .iter()
+            .map(|d| {
+                if d.is_empty() {
+                    "./".to_string()
+                } else {
+                    format!("{d}/")
+                }
+            })
+            .collect();
+        text.push_str(&format!(
+            "\n\nSome requirements are also proven with Bend, in {}. There, LAWS.bend states \
+             laws, each tagged with a requirement (`# spec: feed.R2` above `law ...:`). The \
+             laws are the user's: never change LAWS.bend; if a law looks wrong, tell the user. \
+             You write the model the laws talk about (model.bend) and a proof of each law in \
+             PROOF.bend (`law x` is proven by `def Laws.x`). Run `bend guide` before writing \
+             Bend. `specos check` runs `bend PROOF.bend --check-only` and shows each law as \
+             holds, broken, unproven or not checked; a law that does not hold counts like a \
+             failing test.",
+            dirs.join(", ")
+        ));
+    }
+    text
 }
 
 fn stop(
@@ -81,10 +109,72 @@ fn stop(
     let transcript = std::fs::read_to_string(input["transcript_path"].as_str()?).ok()?;
     let all_tags = tags::scan(root);
     let mut touched = touched_specs(&transcript, root, specs, &all_tags);
+    let mut notice = None;
     if let Some(before) = snapshot::load(&snapshot_file(input, state_dir)) {
-        let files = snapshot::changed(&before, &snapshot::take(root));
+        let now = snapshot::take(root);
+        let files = snapshot::changed(&before, &now);
         touched.extend(changed_files_specs(&files, specs, &all_tags));
+        notice = laws_notice(input, state_dir, &files, &now);
     }
+    let answer = check_touched(input, root, specs, runner, state_dir, &all_tags, &touched);
+    match (answer, notice) {
+        (answer, None) => answer,
+        (None, Some(n)) => Some(json!({ "systemMessage": n })),
+        (Some(mut a), Some(n)) => {
+            let text = match a["systemMessage"].as_str() {
+                Some(m) => format!("{n}\n{m}"),
+                None => n,
+            };
+            a["systemMessage"] = json!(text);
+            Some(a)
+        }
+    }
+}
+
+/// A notice for the user when a LAWS.bend changed during the session: the laws are theirs.
+/// Each change is told once.
+fn laws_notice(
+    input: &Value,
+    state_dir: &Path,
+    changed: &[String],
+    now: &snapshot::Snapshot,
+) -> Option<String> {
+    let told_file = state_dir.join(format!(
+        "{}.laws.json",
+        input["session_id"].as_str().unwrap_or("unknown")
+    ));
+    let mut told = snapshot::load(&told_file).unwrap_or_default();
+    let new: Vec<&String> = changed
+        .iter()
+        .filter(|f| f.rsplit('/').next() == Some(bend::LAWS_FILE))
+        // A deleted file is recorded as [0, 0].
+        .filter(|f| told.get(*f).copied() != Some(now.get(*f).copied().unwrap_or_default()))
+        .collect();
+    if new.is_empty() {
+        return None;
+    }
+    for f in &new {
+        told.insert((*f).clone(), now.get(*f).copied().unwrap_or_default());
+    }
+    snapshot::save(&told_file, &told);
+    let list: Vec<&str> = new.iter().map(|f| f.as_str()).collect();
+    Some(format!(
+        "SpecOS: the agent changed {} this session. The laws are yours to write: \
+         review the change (git diff {}).",
+        list.join(", "),
+        list.join(" ")
+    ))
+}
+
+fn check_touched(
+    input: &Value,
+    root: &Path,
+    specs: &[Spec],
+    runner: &dyn Runner,
+    state_dir: &Path,
+    all_tags: &[tags::Tag],
+    touched: &BTreeSet<String>,
+) -> Option<Value> {
     if touched.is_empty() {
         return None;
     }
@@ -93,7 +183,7 @@ fn stop(
         .filter(|s| touched.contains(&s.id))
         .cloned()
         .collect();
-    let report = check::check(root, &chosen, specs, &all_tags, runner);
+    let report = check::check(root, &chosen, specs, all_tags, runner);
 
     let counter = state_dir.join(format!(
         "{}.blocks",
@@ -103,8 +193,8 @@ fn stop(
         let _ = std::fs::remove_file(&counter);
         return None;
     }
-    if report.runner_missing() {
-        return Some(json!({ "systemMessage": format!("SpecOS: {}", check::CODEOS_MISSING) }));
+    if let Some(missing) = report.runner_missing() {
+        return Some(json!({ "systemMessage": format!("SpecOS: {missing}") }));
     }
     let blocks: u32 = std::fs::read_to_string(&counter)
         .ok()
@@ -282,6 +372,53 @@ mod tests {
         handle(&start.to_string(), &runner, state.path()).unwrap();
         let out = handle(&stop_input(&p), &runner, state.path()).unwrap();
         assert!(out["reason"].as_str().unwrap().contains("specs/other.md"));
+    }
+
+    // spec: bend.R5
+    #[test]
+    fn session_start_explains_bend_only_with_laws() {
+        let p = project(BOTH, "login_test.go");
+        let state = tempfile::tempdir().unwrap();
+        let start = |sid: &str| {
+            let input =
+                json!({"hook_event_name": "SessionStart", "session_id": sid, "cwd": p.dir.path()});
+            let out = handle(&input.to_string(), &Fake::new(vec![]), state.path()).unwrap();
+            out["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(!start("a").contains("Bend"));
+        std::fs::create_dir_all(p.dir.path().join("bend/login")).unwrap();
+        std::fs::write(p.dir.path().join("bend/login/LAWS.bend"), "law x:\n  y\n").unwrap();
+        let ctx = start("b");
+        assert!(ctx.contains("proven with Bend, in bend/login/"), "{ctx}");
+        assert!(ctx.contains("never change LAWS.bend"), "{ctx}");
+    }
+
+    // spec: bend.R4
+    #[test]
+    fn a_changed_laws_file_is_told_to_the_user_once() {
+        let p = project(BOTH, "cmd/main.go");
+        let root = p.dir.path();
+        std::fs::create_dir_all(root.join("bend/login")).unwrap();
+        std::fs::write(root.join("bend/login/LAWS.bend"), "law x:\n  y\n").unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let runner = Fake::new(vec![]);
+        let start = json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": root});
+        handle(&start.to_string(), &runner, state.path()).unwrap();
+        assert!(handle(&stop_input(&p), &runner, state.path()).is_none());
+
+        std::fs::write(root.join("bend/login/LAWS.bend"), "law x:\n  weaker\n").unwrap();
+        let out = handle(&stop_input(&p), &runner, state.path()).unwrap();
+        let msg = out["systemMessage"].as_str().unwrap();
+        assert!(
+            msg.contains("the agent changed bend/login/LAWS.bend"),
+            "{msg}"
+        );
+        assert!(out.get("decision").is_none());
+        // Told once: the same change says nothing at the next stop.
+        assert!(handle(&stop_input(&p), &runner, state.path()).is_none());
     }
 
     #[test]

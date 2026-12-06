@@ -1,5 +1,7 @@
 //! `specos check`: run the tests linked to each requirement and say which requirements hold.
+//! A requirement may also be linked to a Bend law; see [`crate::bend`].
 
+use crate::bend::{self, LawState};
 use crate::spec::Spec;
 use crate::tags::Tag;
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,9 @@ pub struct TestRun {
     pub note: String,
     /// Set when the test could not be run at all (runner missing, bad answer).
     pub error: Option<String>,
+    /// Set for a Bend law instead of a test.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub law: Option<LawState>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -31,6 +36,11 @@ pub struct Failure {
 /// Runs one test. The real one calls `codeos test`; tests use a fake.
 pub trait Runner: Sync {
     fn run(&self, root: &Path, file: &str, line: usize) -> TestRun;
+
+    /// What `bend PROOF.bend --check-only` prints in the folder `dir`.
+    fn bend(&self, root: &Path, dir: &str) -> Result<String, String> {
+        bend::run(root, dir)
+    }
 }
 
 pub struct Codeos;
@@ -119,6 +129,7 @@ fn parse_codeos(stdout: &str) -> Option<TestRun> {
             .collect(),
         note: a.note.unwrap_or_default(),
         error: None,
+        law: None,
     })
 }
 
@@ -186,13 +197,19 @@ pub struct Report {
 }
 
 impl Report {
-    /// A test could not run because CodeOS is not installed.
-    pub fn runner_missing(&self) -> bool {
-        self.specs
+    /// Why a test or law could not run, when the program behind it (CodeOS, Bend) is not
+    /// installed.
+    pub fn runner_missing(&self) -> Option<&'static str> {
+        let errors: Vec<&str> = self
+            .specs
             .iter()
             .flat_map(|s| &s.requirements)
             .flat_map(|r| &r.tests)
-            .any(|t| t.run.error.as_deref() == Some(CODEOS_MISSING))
+            .filter_map(|t| t.run.error.as_deref())
+            .collect();
+        [CODEOS_MISSING, bend::BEND_MISSING]
+            .into_iter()
+            .find(|m| errors.contains(m))
     }
 }
 
@@ -221,14 +238,20 @@ pub fn check(
         .iter()
         .filter(|t| specs.iter().any(|s| s.id == t.spec))
         .collect();
+    let (laws, tests): (Vec<&Tag>, Vec<&Tag>) = wanted.iter().partition(|t| is_law(t));
 
-    let mut places: Vec<(String, usize)> = wanted
+    let mut places: Vec<(String, usize)> = tests
         .iter()
         .map(|t| (t.file.clone(), t.test_line))
         .collect();
     places.sort();
     places.dedup();
-    let runs = run_all(root, &places, runner);
+    let runs = std::thread::scope(|s| {
+        let proofs = s.spawn(|| prove_all(root, &laws, runner));
+        let mut runs = run_all(root, &places, runner);
+        runs.extend(proofs.join().expect("the Bend thread does not panic"));
+        runs
+    });
 
     let mut reports = Vec::new();
     for spec in specs {
@@ -259,6 +282,8 @@ pub fn check(
             });
         }
         let passed = reqs.iter().filter(|r| r.status == Status::Pass).count();
+        let mut problems = spec.problems.clone();
+        problems.extend(misplaced_laws(spec, &laws));
         reports.push(SpecReport {
             id: spec.id.clone(),
             path: spec.path.clone(),
@@ -266,7 +291,7 @@ pub fn check(
             passed,
             total: reqs.len(),
             requirements: reqs,
-            problems: spec.problems.clone(),
+            problems,
         });
     }
 
@@ -285,6 +310,81 @@ pub fn check(
         specs: reports,
         unknown_tags: unknown,
     }
+}
+
+fn is_law(tag: &Tag) -> bool {
+    tag.file == bend::LAWS_FILE || tag.file.ends_with(&format!("/{}", bend::LAWS_FILE))
+}
+
+fn folder(file: &str) -> &str {
+    file.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// A law under `bend/<other>/` tagged with this spec: `bend/<spec>/` is where it belongs, so
+/// the spec's name finds its laws.
+fn misplaced_laws(spec: &Spec, laws: &[&Tag]) -> Vec<String> {
+    let home = format!("bend/{}", spec.id);
+    laws.iter()
+        .filter(|t| t.spec == spec.id && t.file.starts_with("bend/") && folder(&t.file) != home)
+        .map(|t| {
+            format!(
+                "{}:{}: a law for {}.{} sits in {}/; move it to {home}/",
+                t.file,
+                t.tag_line,
+                t.spec,
+                t.requirement,
+                folder(&t.file)
+            )
+        })
+        .collect()
+}
+
+/// Checks the laws behind `laws`: Bend runs once per folder holding a LAWS.bend.
+fn prove_all(
+    root: &Path,
+    laws: &[&Tag],
+    runner: &dyn Runner,
+) -> BTreeMap<(String, usize), TestRun> {
+    let mut by_folder: BTreeMap<&str, Vec<&Tag>> = BTreeMap::new();
+    for tag in laws {
+        by_folder.entry(folder(&tag.file)).or_default().push(tag);
+    }
+    let mut runs = BTreeMap::new();
+    for (dir, tags) in by_folder {
+        let mut names: Vec<String> = tags.iter().filter_map(|t| t.test_name.clone()).collect();
+        names.sort();
+        names.dedup();
+        let proof = std::fs::read_to_string(root.join(dir).join(bend::PROOF_FILE)).ok();
+        let output = match proof {
+            Some(_) => runner.bend(root, dir),
+            None => Ok(String::new()),
+        };
+        let results = output.map(|out| bend::results(&names, proof.as_deref(), &out));
+        for tag in tags {
+            let run = match (&results, &tag.test_name) {
+                (_, None) => TestRun {
+                    law: Some(LawState::NotChecked),
+                    ..TestRun::error("this tag is not above a `law <name>:` line")
+                },
+                (Err(e), Some(_)) => TestRun {
+                    law: Some(LawState::NotChecked),
+                    ..TestRun::error(e)
+                },
+                (Ok(results), Some(name)) => {
+                    let r = &results[name];
+                    TestRun {
+                        passed: r.state == LawState::Holds,
+                        summary: r.state.word().to_string(),
+                        note: r.message.clone(),
+                        law: Some(r.state),
+                        ..Default::default()
+                    }
+                }
+            };
+            runs.insert((tag.file.clone(), tag.test_line), run);
+        }
+    }
+    runs
 }
 
 fn run_all(
@@ -336,6 +436,21 @@ pub fn render(report: &Report) -> String {
             }
             for (i, test) in req.tests.iter().enumerate() {
                 let id = if i == 0 { req.id.as_str() } else { "" };
+                // Each line shows its own result; the requirement passes when all do.
+                let mark = if test.run.passed { "✓" } else { "✗" };
+                if let Some(state) = test.run.law {
+                    let _ = writeln!(
+                        out,
+                        "  {mark} {id:<3} law {}  {}",
+                        test.label(),
+                        state.word()
+                    );
+                    let why = test.run.error.as_deref().unwrap_or(&test.run.note);
+                    for line in why.lines().filter(|l| !l.trim().is_empty()).take(4) {
+                        let _ = writeln!(out, "        {line}");
+                    }
+                    continue;
+                }
                 let state = if test.run.passed { "" } else { "  FAIL" };
                 let _ = writeln!(out, "  {mark} {id:<3} {}{state}", test.label());
                 if let Some(err) = &test.run.error {
@@ -382,10 +497,13 @@ pub mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    /// Passes or fails tests by name; counts how often each place ran.
+    /// Passes or fails tests by name; counts how often each place ran. Bend answers with
+    /// `bend_output`, or is missing when it is None.
     pub struct Fake {
         pub failing: Vec<&'static str>,
         pub calls: Mutex<HashMap<(String, usize), usize>>,
+        pub bend_output: Option<String>,
+        pub bend_calls: Mutex<Vec<String>>,
     }
 
     impl Fake {
@@ -393,11 +511,20 @@ pub mod tests {
             Fake {
                 failing,
                 calls: Mutex::new(HashMap::new()),
+                bend_output: None,
+                bend_calls: Mutex::new(Vec::new()),
             }
         }
     }
 
     impl Runner for Fake {
+        fn bend(&self, _root: &Path, dir: &str) -> Result<String, String> {
+            self.bend_calls.lock().unwrap().push(dir.to_string());
+            self.bend_output
+                .clone()
+                .ok_or(bend::BEND_MISSING.to_string())
+        }
+
         fn run(&self, root: &Path, file: &str, line: usize) -> TestRun {
             *self
                 .calls
@@ -467,6 +594,90 @@ pub mod tests {
         assert_eq!(runner.calls.lock().unwrap()[&("a.rs".to_string(), 4)], 1);
         assert_eq!(report.specs[0].requirements[0].status, Status::Pass);
         assert_eq!(report.specs[0].requirements[0].tests.len(), 2);
+    }
+
+    fn bend_project() -> (tempfile::TempDir, Vec<Spec>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("bend/feed")).unwrap();
+        std::fs::write(
+            root.join("bend/feed/LAWS.bend"),
+            "import ./model.bend as F\n\n# spec: feed.R1\nlaw limit_zero:\n  x\n\n\
+             # spec: feed.R1\nlaw limit_empty:\n  x\n\n# spec: posts.R1\nlaw stray:\n  x\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("bend/feed/PROOF.bend"),
+            "import ./LAWS.bend as Laws\n\ndef Laws.limit_zero(xs):\n  {==}\n\n\
+             def Laws.limit_empty(n):\n  {==}\n\ndef Laws.stray(n):\n  {==}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("feed_test.go"),
+            "// spec: feed.R1\nfunc TestLimit() {}\n",
+        )
+        .unwrap();
+        let specs = vec![
+            parse("feed", "specs/feed.md", "# Feed\n- R1: a\n"),
+            parse("posts", "specs/posts.md", "# Posts\n- R1: a\n"),
+        ];
+        (dir, specs)
+    }
+
+    // spec: bend.R1
+    #[test]
+    fn laws_run_once_per_folder_and_count_like_tests() {
+        let (dir, specs) = bend_project();
+        let tags = crate::tags::scan(dir.path());
+        let mut runner = Fake::new(vec![]);
+        runner.bend_output = Some("ALL PROOFS CHECK\n".into());
+        let report = check(dir.path(), &specs, &specs, &tags, &runner);
+        assert_eq!(*runner.bend_calls.lock().unwrap(), ["bend/feed"]);
+        let r1 = &report.specs[0].requirements[0];
+        assert_eq!(r1.status, Status::Pass);
+        assert_eq!(r1.tests.len(), 3);
+        let text = render(&report);
+        assert!(
+            text.contains("✓ R1  law limit_zero  bend/feed/LAWS.bend:4  holds"),
+            "{text}"
+        );
+
+        // A law that does not hold fails the requirement, even with its test passing.
+        runner.bend_output = Some(
+            "SOME PROOFS FAIL\nError:\n- expected : a\n- observed : b\nLocation: Laws.limit_empty\n"
+                .into(),
+        );
+        let report = check(dir.path(), &specs, &specs, &tags, &runner);
+        assert_eq!(report.specs[0].requirements[0].status, Status::Fail);
+        let text = render(&report);
+        assert!(
+            text.contains("law limit_empty  bend/feed/LAWS.bend:8  broken"),
+            "{text}"
+        );
+        assert!(text.contains("        - expected : a"), "{text}");
+
+        // Without Bend the laws are not checked, and the report says Bend is missing.
+        runner.bend_output = None;
+        let report = check(dir.path(), &specs, &specs, &tags, &runner);
+        assert_eq!(report.runner_missing(), Some(bend::BEND_MISSING));
+    }
+
+    // spec: bend.R6
+    #[test]
+    fn a_law_in_another_specs_folder_is_a_problem() {
+        let (dir, specs) = bend_project();
+        let tags = crate::tags::scan(dir.path());
+        let mut runner = Fake::new(vec![]);
+        runner.bend_output = Some("ALL PROOFS CHECK\n".into());
+        let report = check(dir.path(), &specs, &specs, &tags, &runner);
+        assert!(report.specs[0].problems.is_empty());
+        assert_eq!(
+            report.specs[1].problems,
+            [
+                "bend/feed/LAWS.bend:11: a law for posts.R1 sits in bend/feed/; move it to bend/posts/"
+            ]
+        );
+        assert!(!report.ok);
     }
 
     #[test]

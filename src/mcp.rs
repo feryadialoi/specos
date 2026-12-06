@@ -72,7 +72,7 @@ fn tools() -> Value {
         },
         {
             "name": "spec_status",
-            "description": "Run the tests linked to a spec's requirements and report each requirement as pass, fail or no test. Without spec, every spec.",
+            "description": "Run the tests and Bend laws linked to a spec's requirements and report each requirement as pass, fail or no test. Without spec, every spec.",
             "inputSchema": {"type": "object", "properties": {
                 "spec": {"type": "string", "description": "Spec id such as login, or its path specs/login.md"},
                 "root": root,
@@ -146,9 +146,16 @@ pub fn describe(root: &Path, spec: &Spec, tags: &[Tag]) -> String {
         let linked: Vec<String> = tags
             .iter()
             .filter(|t| t.spec == spec.id && t.requirement == req.id)
-            .map(|t| match &t.test_name {
-                Some(n) => format!("{n} {}:{}", t.file, t.test_line),
-                None => format!("{}:{}", t.file, t.test_line),
+            .map(|t| {
+                let kind = if t.file.rsplit('/').next() == Some(crate::bend::LAWS_FILE) {
+                    "law "
+                } else {
+                    ""
+                };
+                match &t.test_name {
+                    Some(n) => format!("{kind}{n} {}:{}", t.file, t.test_line),
+                    None => format!("{kind}{}:{}", t.file, t.test_line),
+                }
             })
             .collect();
         let shown = if linked.is_empty() {

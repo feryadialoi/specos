@@ -26,7 +26,7 @@ PATH="$PWD/target/release:$PATH" claude --plugin-dir "$PWD"
 
 | Part | When | What it does |
 |---|---|---|
-| SessionStart hook | A session starts in a project with `specs/` | Lists the specs and explains tags and `specos check`, so the agent knows the contract |
+| SessionStart hook | A session starts in a project with `specs/` | Lists the specs and explains tags and `specos check`, so the agent knows the contract. Records the project's files, so Stop can see what changed |
 | Stop hook | The agent tries to end its turn | Checks the specs the agent touched, and blocks the stop while one is not met |
 | `spec_read` tool | The agent calls it | Returns a spec and the tests linked to each requirement, or the list of specs |
 | `spec_status` tool | The agent calls it | Runs a spec's tests and returns the report |
@@ -36,7 +36,8 @@ In a project without a `specs/` folder the hooks print nothing and cost nothing.
 ## The Stop hook, step by step
 
 1. Claude Code runs `specos hook` with the session's transcript path.
-2. SpecOS reads the transcript and finds the [touched specs](concepts.md#touched-specs).
+2. SpecOS reads the transcript, compares the project's files with the record taken at
+   SessionStart, and finds the [touched specs](concepts.md#touched-specs).
    Nothing touched means the agent may stop.
 3. It runs the touched specs' tests (the same as `specos check <spec>`).
 4. Every requirement passes: the agent may stop.
@@ -105,7 +106,7 @@ it checks every spec.
 | Symptom | Check |
 |---|---|
 | The agent never mentions specs | Is `specos` on the `PATH` Claude Code sees? Run `specos --version` in the same shell. Is there a `specs/` folder at or above the session's folder? |
-| The hook never blocks | Did the agent touch the spec? See the four rules in [Concepts](concepts.md#touched-specs). Run `specos check <spec>` yourself to see whether it passes |
+| The hook never blocks | Did the agent touch the spec? See the five rules in [Concepts](concepts.md#touched-specs). Run `specos check <spec>` yourself to see whether it passes |
 | `codeos not found` | Install CodeOS, or put it on the `PATH` |
 | A test shows `codeos test gave no answer` | Run `codeos test <file>:<line>` by hand to see the raw error |
 | A requirement shows no test, but you tagged one | Run `specos show <spec>`. Check the tag spelling, and that the file is not ignored by `.gitignore` |

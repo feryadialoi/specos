@@ -129,11 +129,14 @@ The Claude Code Stop hook does not check every spec in the project, only the one
 3. ran `specos check <spec>` or `specos show <spec>` through Bash (`specos check` with no
    names touches every spec), or
 4. changed a file (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) in the same folder as a test
-   tagged with it.
+   tagged with it, or
+5. changed a file on disk in any other way (`cat > file`, `sed -i`, a script) in the same
+   folder as a test tagged with it, or changed the spec file that way.
 
 Rule 4 catches the common case where an agent fixes `login.go` without ever opening the spec:
 `login.go` sits next to `login_test.go`, which holds `login` tags.
 
-The session is read from the Claude Code transcript, so edits made by shell commands
-(`cat > file`, `sed -i`) are not seen by rule 4. Rule 3 usually covers them, because agents run
-the tests after such an edit.
+Rules 1 to 4 are read from the Claude Code transcript. Rule 5 works from the files themselves:
+when the session starts, SessionStart records the size and modification time of every project
+file, and Stop compares them. Files changed before the session started do not count, and a
+resumed or compacted session keeps its first record.

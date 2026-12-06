@@ -1,10 +1,12 @@
 //! `specos hook`: the Claude Code hooks. Reads the hook's JSON on stdin and prints the answer.
 //!
-//! SessionStart tells the agent which specs exist. Stop runs the specs the agent touched this
-//! session and blocks the stop while one of their requirements fails or has no test.
+//! SessionStart tells the agent which specs exist and records the project's files. Stop runs
+//! the specs the agent touched this session and blocks the stop while one of their
+//! requirements fails or has no test.
 
 use crate::check::{self, Runner};
-use crate::session::touched_specs;
+use crate::session::{changed_files_specs, touched_specs};
+use crate::snapshot;
 use crate::spec::{self, Spec};
 use crate::tags;
 use serde_json::{Value, json};
@@ -27,12 +29,20 @@ pub fn handle(input: &str, runner: &dyn Runner, state_dir: &Path) -> Option<Valu
         return None;
     }
     match input["hook_event_name"].as_str()? {
-        "SessionStart" => Some(json!({
+        "SessionStart" => {
+            // A resumed or compacted session keeps its first snapshot, so changes made
+            // before the compaction still count.
+            let file = snapshot_file(&input, state_dir);
+            if !file.exists() {
+                snapshot::save(&file, &snapshot::take(&root));
+            }
+            Some(json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": session_start(&specs),
             }
-        })),
+            }))
+        }
         "Stop" => stop(&input, &root, &specs, runner, state_dir),
         _ => None,
     }
@@ -70,7 +80,11 @@ fn stop(
 ) -> Option<Value> {
     let transcript = std::fs::read_to_string(input["transcript_path"].as_str()?).ok()?;
     let all_tags = tags::scan(root);
-    let touched = touched_specs(&transcript, root, specs, &all_tags);
+    let mut touched = touched_specs(&transcript, root, specs, &all_tags);
+    if let Some(before) = snapshot::load(&snapshot_file(input, state_dir)) {
+        let files = snapshot::changed(&before, &snapshot::take(root));
+        touched.extend(changed_files_specs(&files, specs, &all_tags));
+    }
     if touched.is_empty() {
         return None;
     }
@@ -116,6 +130,13 @@ fn stop(
              requirement is wrong, tell the user instead of changing the spec on your own."
         ),
     }))
+}
+
+fn snapshot_file(input: &Value, state_dir: &Path) -> PathBuf {
+    state_dir.join(format!(
+        "{}.snapshot.json",
+        input["session_id"].as_str().unwrap_or("unknown")
+    ))
 }
 
 pub fn state_dir() -> PathBuf {
@@ -228,6 +249,39 @@ mod tests {
         // The count starts again.
         let out = handle(&stop_input(&p), &runner, &state).unwrap();
         assert_eq!(out["decision"], "block");
+    }
+
+    // spec: hooks.R8
+    #[test]
+    fn files_changed_on_disk_during_the_session_touch_their_specs() {
+        // The transcript shows only an edit in another folder, as when the agent writes
+        // files through Bash.
+        let p = project("// spec: login.R1\nfunc TestA() {}\n", "cmd/main.go");
+        let root = p.dir.path();
+        let state = tempfile::tempdir().unwrap();
+        let runner = Fake::new(vec![]);
+        let start = json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": root});
+        handle(&start.to_string(), &runner, state.path()).unwrap();
+
+        // Files that existed before the session do not count.
+        assert!(handle(&stop_input(&p), &runner, state.path()).is_none());
+
+        std::fs::write(root.join("login.go"), "package login\n").unwrap();
+        let out = handle(&stop_input(&p), &runner, state.path()).unwrap();
+        assert_eq!(out["decision"], "block");
+        let reason = out["reason"].as_str().unwrap();
+        assert!(reason.contains("· R2  no test"), "{reason}");
+        assert!(!reason.contains("specs/other.md"), "{reason}");
+
+        // A spec file changed on disk touches that spec.
+        std::fs::write(root.join("specs/other.md"), "# Other\n- R1: changed\n").unwrap();
+        let out = handle(&stop_input(&p), &runner, state.path()).unwrap();
+        assert!(out["reason"].as_str().unwrap().contains("specs/other.md"));
+
+        // A second SessionStart (resume, compaction) keeps the first snapshot.
+        handle(&start.to_string(), &runner, state.path()).unwrap();
+        let out = handle(&stop_input(&p), &runner, state.path()).unwrap();
+        assert!(out["reason"].as_str().unwrap().contains("specs/other.md"));
     }
 
     #[test]

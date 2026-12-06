@@ -2,6 +2,7 @@ mod check;
 mod hook;
 mod mcp;
 mod session;
+mod snapshot;
 mod spec;
 mod tags;
 

@@ -2,7 +2,8 @@
 //!
 //! A spec is touched when the agent read or changed its file, asked for it through the
 //! MCP tools or through `specos check` / `specos show` in Bash, or changed a file in a
-//! folder that holds a test tagged with it.
+//! folder that holds a test tagged with it. Files changed on disk in other ways (a shell
+//! command, a script) are found by comparing snapshots; see [`changed_files_specs`].
 
 use crate::spec::{Spec, normalize_id};
 use crate::tags::Tag;
@@ -56,21 +57,44 @@ pub fn touched_specs(
             let Some(rel) = relative(&root, path) else {
                 continue;
             };
-            if let Some(spec) = specs.iter().find(|s| s.path == rel) {
-                touched.insert(spec.id.clone());
-            }
-            if EDIT_TOOLS.contains(&name) {
-                let dir = folder(&rel);
-                touched.extend(
-                    tags.iter()
-                        .filter(|t| folder(&t.file) == dir)
-                        .map(|t| t.spec.clone()),
-                );
-            }
+            file_specs(&rel, EDIT_TOOLS.contains(&name), specs, tags, &mut touched);
         }
     }
     touched.retain(|id| specs.iter().any(|s| &s.id == id));
     touched
+}
+
+/// The specs touched by files changed on disk during the session, however they were
+/// changed: a changed spec file touches its spec, and any other changed file touches the
+/// specs tagged in its folder.
+pub fn changed_files_specs(files: &[String], specs: &[Spec], tags: &[Tag]) -> BTreeSet<String> {
+    let mut touched = BTreeSet::new();
+    for rel in files {
+        file_specs(rel, true, specs, tags, &mut touched);
+    }
+    touched
+}
+
+/// Adds the specs that the file `rel` touches: its own spec when it is a spec file, and,
+/// when it was changed, the specs tagged by tests in its folder.
+fn file_specs(
+    rel: &str,
+    changed: bool,
+    specs: &[Spec],
+    tags: &[Tag],
+    touched: &mut BTreeSet<String>,
+) {
+    if let Some(spec) = specs.iter().find(|s| s.path == rel) {
+        touched.insert(spec.id.clone());
+    }
+    if changed {
+        let dir = folder(rel);
+        touched.extend(
+            tags.iter()
+                .filter(|t| folder(&t.file) == dir)
+                .map(|t| t.spec.clone()),
+        );
+    }
 }
 
 /// The folder part of a relative path with `/` separators; `""` for the project root.

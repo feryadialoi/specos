@@ -30,6 +30,7 @@ and checks it with tests before the agent may stop.
 | `src/tags.rs` | Scan source files for `spec:` tags and find each tag's test line |
 | `src/check.rs` | Run tests through `codeos test`, build and render the report |
 | `src/session.rs` | Read a Claude Code transcript and find the touched specs |
+| `src/snapshot.rs` | Record the project's files at SessionStart and list what changed at Stop |
 | `src/hook.rs` | The SessionStart and Stop hooks, and the block counter |
 | `src/mcp.rs` | The stdio MCP server with `spec_read` and `spec_status` |
 | `src/main.rs` | The command line |

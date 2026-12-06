@@ -202,8 +202,8 @@ mod tests {
         let state = p.dir.path().join("state");
         assert!(handle(&stop_input(&p), &Fake::new(vec![]), &state).is_none());
 
-        std::fs::write(p.dir.path().join("main.go"), "package main\n").unwrap();
-        let p = project(BOTH, "main.go");
+        // A file in another folder than the tagged test touches nothing.
+        let p = project(BOTH, "cmd/main.go");
         assert!(handle(&stop_input(&p), &Fake::new(vec!["TestB"]), &state).is_none());
     }
 

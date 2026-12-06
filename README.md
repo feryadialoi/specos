@@ -106,7 +106,7 @@ The plugin adds:
 | Part | What it does |
 |---|---|
 | SessionStart hook | Lists the project's specs and explains tags, so the agent knows to use them |
-| Stop hook | Finds the specs the agent touched this session (read or changed the spec, called the tools on it, or changed a file with its tags), runs them, and blocks the stop with the report until they pass |
+| Stop hook | Finds the specs the agent touched this session (read or changed the spec, called the tools or `specos check`/`specos show` on it, or changed a file in the same folder as one of its tagged tests), runs them, and blocks the stop with the report until they pass |
 | `spec_read` | A spec with the tests linked to each requirement, or the list of specs |
 | `spec_status` | Runs a spec's tests and reports each requirement |
 

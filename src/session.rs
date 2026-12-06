@@ -1,7 +1,8 @@
 //! Which specs the agent touched in this session, read from the Claude Code transcript.
 //!
 //! A spec is touched when the agent read or changed its file, asked for it through the
-//! MCP tools, or changed a file that holds one of its tags.
+//! MCP tools or through `specos check` / `specos show` in Bash, or changed a file in a
+//! folder that holds a test tagged with it.
 
 use crate::spec::{Spec, normalize_id};
 use crate::tags::Tag;
@@ -40,6 +41,12 @@ pub fn touched_specs(
                 }
                 continue;
             }
+            if name == "Bash" {
+                if let Some(cmd) = input["command"].as_str() {
+                    touched.extend(specos_command_specs(cmd, specs));
+                }
+                continue;
+            }
             let Some(path) = input["file_path"]
                 .as_str()
                 .or_else(|| input["notebook_path"].as_str())
@@ -53,9 +60,10 @@ pub fn touched_specs(
                 touched.insert(spec.id.clone());
             }
             if EDIT_TOOLS.contains(&name) {
+                let dir = folder(&rel);
                 touched.extend(
                     tags.iter()
-                        .filter(|t| t.file == rel)
+                        .filter(|t| folder(&t.file) == dir)
                         .map(|t| t.spec.clone()),
                 );
             }
@@ -63,6 +71,42 @@ pub fn touched_specs(
     }
     touched.retain(|id| specs.iter().any(|s| &s.id == id));
     touched
+}
+
+/// The folder part of a relative path with `/` separators; `""` for the project root.
+fn folder(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// The specs named by `specos check` or `specos show` in a shell command. `specos check`
+/// with no names checks every spec, so it touches them all.
+fn specos_command_specs(cmd: &str, specs: &[Spec]) -> Vec<String> {
+    let mut found = Vec::new();
+    for part in cmd.split(['\n', ';', '|', '&']) {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let Some(at) = words
+            .iter()
+            .position(|w| *w == "specos" || w.ends_with("/specos"))
+        else {
+            continue;
+        };
+        let sub = words.get(at + 1).copied().unwrap_or("");
+        if sub != "check" && sub != "show" {
+            continue;
+        }
+        let names: Vec<String> = words[at + 2..]
+            .iter()
+            .take_while(|w| !w.starts_with(['>', '<', '2']))
+            .filter(|w| !w.starts_with('-'))
+            .map(|w| normalize_id(w))
+            .collect();
+        if names.is_empty() && sub == "check" {
+            found.extend(specs.iter().map(|s| s.id.clone()));
+        } else {
+            found.extend(names);
+        }
+    }
+    found
 }
 
 fn relative(root: &Path, path: &str) -> Option<String> {
@@ -92,6 +136,45 @@ mod tests {
         .to_string()
     }
 
+    // spec: hooks.R6
+    #[test]
+    fn specos_check_or_show_in_bash_touches_the_named_specs() {
+        let specs = vec![
+            parse("login", "specs/login.md", "- R1: a\n"),
+            parse("billing", "specs/billing.md", "- R1: a\n"),
+        ];
+        let got = |cmd: &str| {
+            let t = tool("Bash", serde_json::json!({"command": cmd}));
+            touched_specs(&t, Path::new("/nonexistent"), &specs, &[])
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            got("go test ./... 2>&1 | tail; specos check login 2>&1 | tail"),
+            ["login"]
+        );
+        assert_eq!(got("specos show specs/billing.md --json"), ["billing"]);
+        assert_eq!(got("specos check"), ["billing", "login"]);
+        assert!(got("specos list && echo specos").is_empty());
+    }
+
+    // spec: hooks.R7
+    #[test]
+    fn changing_a_file_next_to_a_tagged_test_touches_its_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("api")).unwrap();
+        let specs = vec![parse("login", "specs/login.md", "- R1: a\n")];
+        let tags = scan_text("api/login_test.go", "// spec: login.R1\nfunc TestA() {}\n");
+        let edit = |p: &str| {
+            let t = tool("Write", serde_json::json!({"file_path": root.join(p)}));
+            touched_specs(&t, &root, &specs, &tags).len()
+        };
+        assert_eq!(edit("api/login.go"), 1);
+        assert_eq!(edit("main.go"), 0);
+        assert_eq!(edit("api/sub/x.go"), 0);
+    }
+
     // spec: hooks.R3
     #[test]
     fn finds_specs_read_changed_or_reached_through_their_tests() {
@@ -111,13 +194,14 @@ mod tests {
             parse("audit", "specs/audit.md", "- R1: a\n"),
         ];
         let mut tags = scan_text("a_test.go", "// spec: billing.R1\nfunc TestA() {}\n");
+        std::fs::create_dir_all(root.join("other")).unwrap();
         std::fs::write(
-            root.join("b_test.go"),
+            root.join("other/b_test.go"),
             "// spec: search.R1\nfunc TestB() {}\n",
         )
         .unwrap();
         tags.extend(scan_text(
-            "b_test.go",
+            "other/b_test.go",
             "// spec: search.R1\nfunc TestB() {}\n",
         ));
         let transcript = [
@@ -132,7 +216,7 @@ mod tests {
             // Reading a tagged test is not a change: search stays untouched.
             tool(
                 "Read",
-                serde_json::json!({"file_path": root.join("b_test.go")}),
+                serde_json::json!({"file_path": root.join("other/b_test.go")}),
             ),
             tool(
                 "mcp__plugin_specos_specos__spec_status",

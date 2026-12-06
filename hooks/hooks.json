@@ -1,0 +1,15 @@
+{
+  "description": "SpecOS: tell the agent about the specs, and keep it working until the specs it touched pass",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [{ "type": "command", "command": "specos hook", "timeout": 10 }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "specos hook", "timeout": 600 }]
+      }
+    ]
+  }
+}

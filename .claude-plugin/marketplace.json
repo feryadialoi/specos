@@ -1,0 +1,11 @@
+{
+  "name": "specos",
+  "owner": { "name": "specos" },
+  "plugins": [
+    {
+      "name": "specos",
+      "source": "./",
+      "description": "Specs for coding agents: numbered requirements linked to tests, and an agent that cannot stop until they pass."
+    }
+  ]
+}

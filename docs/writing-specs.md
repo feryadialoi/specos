@@ -114,3 +114,58 @@ When an agent works with SpecOS (see [Claude Code](claude-code.md)), the spec is
 - The agent is told not to change a spec on its own. If it thinks a requirement is wrong, it
   asks you.
 - So write the spec before you ask for the work. "Implement specs/login.md" is a complete task.
+
+## A spec as a TRD: diagrams and the API
+
+A real feature is designed with more than a list. A spec can carry the same diagrams a TRD does,
+written as fenced blocks so GitHub (and MarkdownOS) draws them. Where a diagram makes a claim a
+test can prove, give it an id, and SpecOS counts it as a requirement like `R1`.
+
+| Part | Block | Id | Example | Proven by |
+|---|---|---|---|---|
+| State machine | ```` ```mermaid ```` `stateDiagram-v2` | `S` | `%% S2` on the line above `Pending --> Published: approved` | a test per transition |
+| Feature flow | ```` ```mermaid ```` `sequenceDiagram` | `F` | `%% F1: create a post` | one test that walks the whole flow |
+| Integration | ```` ```mermaid ```` `C4Context` / `C4Container` | `I` | `%% I1` above `Rel(api, mod, "checks each post", "HTTP")` | a contract test against the other system or its stand-in |
+| API | ```` ```openapi ```` (YAML) | `A` | `'404': { description: No such post }  # A4` | a test that sends the request |
+| Data | ```` ```mermaid ```` `erDiagram` | none | entities, keys, field rules | reference; put field rules a test can check in `R` lines |
+
+```markdown
+## States
+
+```mermaid
+stateDiagram-v2
+  %% S1
+  [*] --> Pending: create
+  %% S2
+  Pending --> Published: moderation approves
+```
+
+## API
+
+```openapi
+paths:
+  /posts:
+    post:                                     # A1
+      responses:
+        '201': { description: Created }       # A2
+        '400': { description: Body too long } # A3
+```
+```
+
+Mermaid comments must sit on their own line, so the id goes on the line above the diagram line it
+names; that line becomes the requirement's text. `%% F1: text` gives the text itself, which suits
+a sequence diagram whose flow is many lines. In OpenAPI the `# A1` comment goes after the operation
+or response, and its text is built from the path, the method, the status and the description.
+
+`specos check` lists them with the rest:
+
+```
+specs/posts.md  Posts  9/11
+  ✓ R1  TestBodyTooLong            posts_test.go:40
+  ✓ S2  TestApprovePublishes       posts_test.go:61
+  ✗ S3  no test  (Pending --> Rejected: moderation refuses)
+  ✓ A3  TestCreateTooLong          api_test.go:12
+```
+
+The ids are never renumbered, the same as `R` ids, and tags name them the same way:
+`// spec: posts.S2`.

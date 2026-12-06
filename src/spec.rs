@@ -77,15 +77,91 @@ pub fn normalize_id(name: &str) -> String {
     name.strip_suffix(".md").unwrap_or(name).to_string()
 }
 
+/// The kind of fenced block a line sits in.
+enum Fence {
+    None,
+    /// A ```mermaid block: `%% S1` on its own line names the diagram line below it.
+    Mermaid,
+    /// A ```openapi block (YAML): `# A1` after an operation or response names it.
+    OpenApi(ApiPlace),
+    Other,
+}
+
+/// Where in an OpenAPI document the reader is: the path and method above the current line.
+#[derive(Default)]
+struct ApiPlace {
+    path: String,
+    method: String,
+}
+
 pub fn parse(id: &str, path: &str, text: &str) -> Spec {
     let mut title = String::new();
     let mut requirements: Vec<Requirement> = Vec::new();
     let mut problems = Vec::new();
     // The requirement whose text can still continue on the next indented line.
     let mut open = false;
+    let mut fence = Fence::None;
+    // A Mermaid id waiting for the diagram line below it: (id, line of the id).
+    let mut waiting: Option<(String, usize)> = None;
+    let mut add = |requirements: &mut Vec<Requirement>, rid: String, text: String, line: usize| {
+        if requirements.iter().any(|r| r.id == rid) {
+            problems.push(format!("{path}:{line}: {rid} is used twice"));
+        }
+        requirements.push(Requirement {
+            id: rid,
+            text,
+            line,
+        });
+    };
 
     for (i, line) in text.lines().enumerate() {
         let trimmed = line.trim();
+        if let Some(info) = trimmed.strip_prefix("```") {
+            fence = match fence {
+                Fence::None => match info.split_whitespace().next() {
+                    Some("mermaid") => Fence::Mermaid,
+                    Some("openapi") => Fence::OpenApi(ApiPlace::default()),
+                    _ => Fence::Other,
+                },
+                _ => Fence::None,
+            };
+            waiting = None;
+            open = false;
+            continue;
+        }
+        match &mut fence {
+            Fence::None => {}
+            Fence::Other => continue,
+            Fence::Mermaid => {
+                if let Some(rest) = trimmed.strip_prefix("%%") {
+                    if let Some((rid, text)) = marked_id(rest) {
+                        if text.is_empty() {
+                            waiting = Some((rid, i + 1));
+                        } else {
+                            add(&mut requirements, rid, text, i + 1);
+                        }
+                    }
+                } else if !trimmed.is_empty()
+                    && let Some((rid, line)) = waiting.take()
+                {
+                    add(&mut requirements, rid, diagram_text(trimmed), line);
+                }
+                continue;
+            }
+            Fence::OpenApi(place) => {
+                let (code, comment) = yaml_comment(line);
+                place.follow(code);
+                if let Some((rid, text)) = comment.and_then(marked_id) {
+                    let text = if text.is_empty() {
+                        place.describe(code)
+                    } else {
+                        text
+                    };
+                    add(&mut requirements, rid, text, i + 1);
+                }
+                continue;
+            }
+        }
         if title.is_empty()
             && let Some(t) = trimmed.strip_prefix("# ")
         {
@@ -93,14 +169,7 @@ pub fn parse(id: &str, path: &str, text: &str) -> Spec {
             continue;
         }
         if let Some((rid, rest)) = requirement_line(trimmed) {
-            if requirements.iter().any(|r| r.id == rid) {
-                problems.push(format!("{path}:{}: {rid} is used twice", i + 1));
-            }
-            requirements.push(Requirement {
-                id: rid,
-                text: rest,
-                line: i + 1,
-            });
+            add(&mut requirements, rid, rest, i + 1);
             open = true;
             continue;
         }
@@ -137,9 +206,104 @@ fn requirement_line(line: &str) -> Option<(String, String)> {
     is_requirement_id(rid).then(|| (rid.to_string(), text.trim().to_string()))
 }
 
-/// `R` followed by one or more digits.
+/// A letter for the kind of requirement followed by one or more digits: `R` a written
+/// requirement, `S` a state transition, `F` a flow, `I` an integration, `A` an API operation or
+/// response.
 pub fn is_requirement_id(s: &str) -> bool {
-    s.len() > 1 && s.starts_with('R') && s[1..].bytes().all(|b| b.is_ascii_digit())
+    s.len() > 1
+        && s.starts_with(['R', 'S', 'F', 'I', 'A'])
+        && s[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The text after a comment marker: ` S1` gives `("S1", "")`, ` F1: create a post` gives
+/// `("F1", "create a post")`. Anything else is an ordinary comment.
+fn marked_id(rest: &str) -> Option<(String, String)> {
+    let rest = rest.trim();
+    let end = rest
+        .find(|c: char| c == ':' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    let rid = &rest[..end];
+    is_requirement_id(rid).then(|| {
+        let text = rest[end..].trim_start_matches(':').trim();
+        (rid.to_string(), text.to_string())
+    })
+}
+
+/// A Mermaid line as a requirement's text. A C4 relation `Rel(feed, mod, "checks each post",
+/// "HTTP")` reads `feed -> mod: checks each post (HTTP)`; other lines stay as written.
+fn diagram_text(line: &str) -> String {
+    let inner = line
+        .split_once('(')
+        .filter(|(name, _)| name.starts_with("Rel") || name.starts_with("BiRel"))
+        .and_then(|(_, rest)| rest.strip_suffix(')'));
+    let Some(inner) = inner else {
+        return line.to_string();
+    };
+    let parts: Vec<&str> = inner.split(',').map(|p| p.trim().trim_matches('"')).collect();
+    match parts.as_slice() {
+        [from, to, label] => format!("{from} -> {to}: {label}"),
+        [from, to, label, tech, ..] => format!("{from} -> {to}: {label} ({tech})"),
+        _ => line.to_string(),
+    }
+}
+
+/// Splits a YAML line into its code and the text of its comment, if any. A `#` starts a comment
+/// at the line's start or after a space, and not inside quotes (`'#/components/...'`).
+fn yaml_comment(line: &str) -> (&str, Option<&str>) {
+    let mut quote = None;
+    let mut prev = ' ';
+    for (i, c) in line.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '#' && prev.is_whitespace() => return (&line[..i], Some(&line[i + 1..])),
+            None => {}
+        }
+        prev = c;
+    }
+    (line, None)
+}
+
+const METHODS: [&str; 8] = [
+    "get", "put", "post", "delete", "options", "head", "patch", "trace",
+];
+
+impl ApiPlace {
+    /// Notes the path (`/posts/{id}:`) or method (`post:`) a YAML line opens.
+    fn follow(&mut self, code: &str) {
+        let key = code.trim().strip_suffix(':').unwrap_or("");
+        let key = key.trim_matches(['\'', '"']);
+        if key.starts_with('/') {
+            self.path = key.to_string();
+            self.method.clear();
+        } else if METHODS.contains(&key) {
+            self.method = key.to_uppercase();
+        }
+    }
+
+    /// The text of an API requirement whose comment has none: `POST /posts` for an operation,
+    /// `POST /posts -> 400 Body too long` for a response.
+    fn describe(&self, code: &str) -> String {
+        let op = format!("{} {}", self.method, self.path).trim().to_string();
+        let (key, value) = code.trim().split_once(':').unwrap_or((code.trim(), ""));
+        let key = key.trim().trim_matches(['\'', '"']);
+        let status = key.len() == 3 && key.bytes().all(|b| b.is_ascii_digit())
+            || key == "default"
+            || key.ends_with("XX");
+        if !status {
+            return op;
+        }
+        let value = value.trim().trim_matches(['{', '}']).trim();
+        let description = value
+            .strip_prefix("description:")
+            .map(|d| d.trim().trim_matches(['\'', '"']))
+            .filter(|d| !d.is_empty());
+        match description {
+            Some(d) => format!("{op} -> {key} {d}"),
+            None => format!("{op} -> {key}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -182,6 +346,87 @@ mod tests {
             find_root(&specs.join("auth")).unwrap(),
             dir.path().canonicalize().unwrap()
         );
+    }
+
+    // spec: specs.R4
+    #[test]
+    fn reads_requirements_from_mermaid_diagrams() {
+        let text = "# Posts\n\
+            ```mermaid\n\
+            stateDiagram-v2\n\
+            \x20 %% S1\n\
+            \x20 [*] --> Pending: create\n\
+            \x20 %% plain comment\n\
+            \x20 Pending --> Published: approved\n\
+            ```\n\
+            ```mermaid\n\
+            sequenceDiagram\n\
+            \x20 %% F1: create a post\n\
+            \x20 Reader->>API: POST /posts\n\
+            ```\n\
+            ```mermaid\n\
+            C4Context\n\
+            \x20 %% I1\n\
+            \x20 Rel(feed, mod, \"checks each post\", \"HTTP\")\n\
+            ```\n";
+        let spec = parse("posts", "specs/posts.md", text);
+        let got: Vec<(&str, &str, usize)> = spec
+            .requirements
+            .iter()
+            .map(|r| (r.id.as_str(), r.text.as_str(), r.line))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("S1", "[*] --> Pending: create", 4),
+                ("F1", "create a post", 11),
+                ("I1", "feed -> mod: checks each post (HTTP)", 16),
+            ]
+        );
+    }
+
+    // spec: specs.R5
+    #[test]
+    fn reads_requirements_from_openapi_blocks() {
+        let text = "```openapi\n\
+            paths:\n\
+            \x20 /posts:\n\
+            \x20   post:                          # A1\n\
+            \x20     requestBody:\n\
+            \x20       schema: { $ref: '#/components/schemas/Post' }\n\
+            \x20     responses:\n\
+            \x20       '201': { description: Created }   # A2\n\
+            \x20       '400':                      # A3: a body over 280 characters\n\
+            \x20 /posts/{id}:\n\
+            \x20   delete:\n\
+            \x20     responses:\n\
+            \x20       '404': { description: No such post }  # A4\n\
+            ```\n";
+        let spec = parse("posts", "specs/posts.md", text);
+        let got: Vec<(&str, &str)> = spec
+            .requirements
+            .iter()
+            .map(|r| (r.id.as_str(), r.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("A1", "POST /posts"),
+                ("A2", "POST /posts -> 201 Created"),
+                ("A3", "a body over 280 characters"),
+                ("A4", "DELETE /posts/{id} -> 404 No such post"),
+            ]
+        );
+    }
+
+    // spec: specs.R6
+    #[test]
+    fn ignores_list_lines_inside_other_code_blocks() {
+        let text = "- R1: real\n```markdown\n- R2: an example\n```\n```erDiagram\n```\n";
+        let spec = parse("x", "specs/x.md", text);
+        assert_eq!(spec.requirements.len(), 1);
+        let dup = parse("x", "specs/x.md", "- S1: a\n```mermaid\n%% S1: b\n```\n");
+        assert_eq!(dup.problems, vec!["specs/x.md:3: S1 is used twice"]);
     }
 
     #[test]

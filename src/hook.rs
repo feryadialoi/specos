@@ -66,7 +66,9 @@ fn session_start(specs: &[Spec], law_dirs: &BTreeSet<String>) -> String {
         .collect();
     let mut text = format!(
         "This project has SpecOS specs in specs/:\n{}\n\n\
-         A spec lists numbered requirements (`- R1: ...`). A test proves a requirement when a \
+         A spec lists numbered requirements (`- R1: ...`); ids in its diagrams are requirements \
+         too: `%% S1` a state transition, `%% F1` a flow, `%% I1` an integration in ```mermaid \
+         blocks, and `# A1` an API operation or response in ```openapi blocks. A test proves a requirement when a \
          comment `spec: <spec>.<id>` (such as `// spec: login.R2`) sits on or right above it. \
          Run `specos check <spec>` (or the spec_status tool) to see which requirements pass. \
          When you read or change a spec, or change a file with its tags, you cannot finish \

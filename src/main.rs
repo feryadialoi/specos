@@ -24,6 +24,10 @@ Usage:
 
 A spec is a markdown file under specs/ with numbered requirements:
   - R1: A wrong password returns 401.
+Diagrams and the API in a spec are requirements too, marked with an id:
+  ```mermaid  %% S1 above a state transition, %% F1: name for a sequence flow,
+              %% I1 above a C4 Rel(...) to another system
+  ```openapi  # A1 after an operation or a response (YAML)
 A test proves a requirement when a comment such as `spec: login.R1` names it,
 on the test's line or right above it.
 Tests run through `codeos test <file>:<line>` (CodeOS).

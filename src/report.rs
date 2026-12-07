@@ -62,6 +62,33 @@ pub fn summary(report: &Report) -> String {
         "### {head} SpecOS: {} of {} requirements pass\n",
         report.passed, report.total
     );
+    let laws = report.laws();
+    if !laws.is_empty() {
+        let holding = laws.iter().filter(|l| l.holds).count();
+        let _ = writeln!(
+            out,
+            "#### {} Formal proofs (Bend): {holding} of {} laws hold\n\n| | Law | Proves | Where | Result |\n|---|---|---|---|---|",
+            if holding == laws.len() { "✅" } else { "❌" },
+            laws.len()
+        );
+        for l in &laws {
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | {} | {}:{} | {} |",
+                if l.holds { "✓" } else { "✗" },
+                l.name,
+                l.requirements
+                    .iter()
+                    .map(|r| format!("`{r}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                l.file,
+                l.line,
+                l.state
+            );
+        }
+        out.push_str("\n#### Requirements\n\n");
+    }
     let mut work = Vec::new();
     for spec in &report.specs {
         for r in spec
@@ -309,6 +336,16 @@ pub fn html(report: &Report) -> String {
         .flat_map(|s| &s.requirements)
         .filter(|r| r.status == Status::Fail)
         .count();
+    let laws = report.laws();
+    let law_tile = if laws.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div class=\"tile\"><b>{} / {}</b><span>Bend laws hold</span></div>",
+            laws.iter().filter(|l| l.holds).count(),
+            laws.len()
+        )
+    };
     let mut out = String::new();
     let _ = write!(
         out,
@@ -319,7 +356,7 @@ pub fn html(report: &Report) -> String {
          <div class=\"totals\"><div class=\"tile\"><b>{} / {}</b><span>requirements pass</span></div>\
          <div class=\"tile\"><b class=\"fail\">{failing}</b><span>failing</span></div>\
          <div class=\"tile\"><b class=\"no_test\">{no_test}</b><span>no test</span></div>\
-         <div class=\"tile\"><b>{}</b><span>specs</span></div></div>",
+         {law_tile}<div class=\"tile\"><b>{}</b><span>specs</span></div></div>",
         report.passed,
         report.total,
         if report.ok { "✅" } else { "❌" },
@@ -469,6 +506,35 @@ mod tests {
             "{a:?}"
         );
         assert_eq!(a.len(), 3, "{a:?}");
+    }
+
+    // spec: report.R5
+    #[test]
+    fn the_laws_are_shown_first_even_when_all_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("bend/feed")).unwrap();
+        std::fs::write(
+            root.join("bend/feed/LAWS.bend"),
+            "# spec: feed.R1, feed.R2\nlaw limit_zero:\n  x\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("bend/feed/PROOF.bend"),
+            "import ./LAWS.bend as Laws\n\ndef Laws.limit_zero(xs):\n  {==}\n",
+        )
+        .unwrap();
+        let specs = [parse("feed", "specs/feed.md", "# Feed\n- R1: a\n- R2: b\n")];
+        let mut runner = Fake::new(vec![]);
+        runner.bend_output = Some("ALL PROOFS CHECK\n".into());
+        let report = check(root, &specs, &specs, &crate::tags::scan(root), &runner);
+        let md = summary(&report);
+        assert!(
+            md.contains("#### ✅ Formal proofs (Bend): 1 of 1 laws hold\n\n| | Law | Proves | Where | Result |\n|---|---|---|---|---|\n| ✓ | `limit_zero` | `feed.R1`, `feed.R2` | bend/feed/LAWS.bend:2 | holds |\n"),
+            "{md}"
+        );
+        assert!(md.find("Formal proofs").unwrap() < md.find("| Spec | Pass | Total |").unwrap());
+        assert!(html(&report).contains("<b>1 / 1</b><span>Bend laws hold</span>"));
     }
 
     // spec: report.R3

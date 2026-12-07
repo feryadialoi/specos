@@ -279,7 +279,49 @@ pub struct Report {
     pub strict: Option<crate::strict::Strict>,
 }
 
+/// A Bend law and every requirement it proves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LawLine {
+    pub name: String,
+    pub file: String,
+    pub line: usize,
+    /// `feed.R2` and the like.
+    pub requirements: Vec<String>,
+    pub holds: bool,
+    /// holds, broken, unproven or not checked.
+    pub state: String,
+}
+
 impl Report {
+    /// Every Bend law in the report, once each, in file order.
+    pub fn laws(&self) -> Vec<LawLine> {
+        let mut laws: Vec<LawLine> = Vec::new();
+        for spec in &self.specs {
+            for r in &spec.requirements {
+                for t in r.tests.iter().filter(|t| t.run.law.is_some()) {
+                    let req = format!("{}.{}", spec.id, r.id);
+                    if let Some(l) = laws
+                        .iter_mut()
+                        .find(|l| l.file == t.file && l.line == t.line)
+                    {
+                        l.requirements.push(req);
+                        continue;
+                    }
+                    laws.push(LawLine {
+                        name: t.name.clone().unwrap_or_default(),
+                        file: t.file.clone(),
+                        line: t.line,
+                        requirements: vec![req],
+                        holds: t.run.passed,
+                        state: t.run.law.map_or("", |s| s.word()).to_string(),
+                    });
+                }
+            }
+        }
+        laws.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+        laws
+    }
+
     /// Why a test or law could not run, when the program behind it (CodeOS, Bend) is not
     /// installed.
     pub fn runner_missing(&self) -> Option<&'static str> {
@@ -614,6 +656,28 @@ pub fn render(report: &Report) -> String {
             t.file, t.tag_line, t.spec, t.requirement
         );
     }
+    let laws = report.laws();
+    if !laws.is_empty() {
+        let holding = laws.iter().filter(|l| l.holds).count();
+        let _ = writeln!(
+            out,
+            "\nFormal proofs (Bend): {holding} of {} laws hold",
+            laws.len()
+        );
+        for l in &laws {
+            let mark = if l.holds { "✓" } else { "✗" };
+            let _ = writeln!(
+                out,
+                "  {mark} law {}  {}:{}  {}  {}",
+                l.name,
+                l.file,
+                l.line,
+                l.requirements.join(", "),
+                l.state
+            );
+        }
+        out.push('\n');
+    }
     let _ = write!(
         out,
         "{} of {} requirements pass",
@@ -823,6 +887,11 @@ pub mod tests {
         let text = render(&report);
         assert!(
             text.contains("✓ R1  law limit_zero  bend/feed/LAWS.bend:4  holds"),
+            "{text}"
+        );
+        // The laws are listed again at the end, each once, so they are seen.
+        assert!(
+            text.contains("\nFormal proofs (Bend): 3 of 3 laws hold\n  ✓ law limit_zero  bend/feed/LAWS.bend:4  feed.R1  holds\n"),
             "{text}"
         );
 

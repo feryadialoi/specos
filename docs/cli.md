@@ -125,11 +125,7 @@ requirement id used twice.
 
 `status` is `pass`, `fail` or `no_test`. `run.error` is set when the test could not run at all.
 
-Use it in CI:
-
-```yaml
-- run: specos check
-```
+Use it in CI with the GitHub Action `feryadialoi/specos`: see [CI](ci.md).
 
 ## `specos hook`
 

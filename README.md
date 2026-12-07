@@ -87,7 +87,7 @@ fails and R3 has no test. The prompt was only *"Fix the failing test in this pro
 | 🧭 **Agent tools** | MCP tools `spec_read` and `spec_status`; the specs are listed at session start |
 | 🔁 **No endless loops** | After 3 blocks in a row the agent may stop, and you are told what is still open |
 | 🧮 **Proofs with Bend** | Tag a Bend law with a requirement; `specos check` shows it holds, broken or unproven ([how](docs/bend.md)) |
-| 🏗️ **CI ready** | `specos check` exits 1 when a requirement is not met, with `--json` for tools |
+| 🏗️ **CI ready** | A GitHub Action runs `specos check` and fails the build when a requirement is not met ([CI](docs/ci.md)) |
 
 ## 🚀 Quickstart
 
@@ -168,6 +168,7 @@ Every command except `new` takes `--json`. Full reference: [docs/cli.md](docs/cl
 | [Writing specs](docs/writing-specs.md) | How to write requirements a test can prove, with examples |
 | [Claude Code](docs/claude-code.md) | The plugin, the Stop hook step by step, the MCP tools, troubleshooting |
 | [Proofs with Bend](docs/bend.md) | Prove requirements with Bend laws, beside the tests |
+| [CI](docs/ci.md) | Run `specos check` in GitHub Actions or any CI |
 | [CLI reference](docs/cli.md) | Every command, its output and its JSON |
 | [Design](docs/design.md) | How SpecOS is built, the decisions behind it, and its limits |
 

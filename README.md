@@ -87,7 +87,9 @@ fails and R3 has no test. The prompt was only *"Fix the failing test in this pro
 | 🧭 **Agent tools** | MCP tools `spec_read` and `spec_status`; the specs are listed at session start |
 | 🔁 **No endless loops** | After 3 blocks in a row the agent may stop, and you are told what is still open |
 | 🧮 **Proofs with Bend** | Tag a Bend law with a requirement; `specos check` shows it holds, broken or unproven ([how](docs/bend.md)) |
-| 🏗️ **CI ready** | A GitHub Action runs `specos check` and fails the build when a requirement is not met ([CI](docs/ci.md)) |
+| 🏗️ **CI ready** | A GitHub Action runs `specos check` and fails the build when a requirement is not met, with a job summary, annotations on the failing lines and a traceability page ([CI](docs/ci.md)) |
+| 🧹 **Precise specs** | `specos lint` flags vague requirements; `specos diff` fails a change that removes a requirement or restates a law |
+| 🕳️ **No hollow proofs** | A skipped test proves nothing, and `--strict` warns when a new requirement's tests pass without the change |
 
 ## 🚀 Quickstart
 
@@ -157,6 +159,8 @@ until every requirement passes.
 | `specos list` | The specs and how many requirements each has |
 | `specos show <spec>` | A spec and the tests linked to each requirement |
 | `specos check [<spec>...]` | Run the linked tests; exit 0 when every requirement passes |
+| `specos lint` | Requirements a test cannot prove as written, such as "fast" with no number |
+| `specos diff --base main` | Requirements and laws added, changed or removed; exit 1 when one was weakened |
 
 Every command except `new` takes `--json`. Full reference: [docs/cli.md](docs/cli.md).
 

@@ -249,6 +249,8 @@ impl LinkedTest {
 pub struct RequirementReport {
     pub id: String,
     pub text: String,
+    /// The requirement's line in the spec file.
+    pub line: usize,
     pub status: Status,
     pub tests: Vec<LinkedTest>,
 }
@@ -355,6 +357,7 @@ pub fn check(
             reqs.push(RequirementReport {
                 id: req.id.clone(),
                 text: req.text.clone(),
+                line: req.line,
                 status,
                 tests,
             });

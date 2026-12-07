@@ -2,6 +2,7 @@ mod bend;
 mod check;
 mod hook;
 mod mcp;
+mod report;
 mod session;
 mod snapshot;
 mod spec;
@@ -25,6 +26,10 @@ Usage:
   specos list [--json]              The specs and how many requirements each has
   specos show <spec> [--json]       A spec's requirements and the tests linked to each
   specos check [<spec>...] [--json] Run the linked tests; exit 0 when every requirement passes
+      --json-out <file>             Also write the JSON report to <file>
+      --summary <file>              Also append a Markdown summary (GitHub: $GITHUB_STEP_SUMMARY)
+      --html <file>                 Also write the traceability page
+      --annotate                    Also print GitHub annotations on what needs work
   specos hook                       Claude Code hooks (SessionStart, Stop), JSON on stdin
   specos mcp                        MCP server on stdio: spec_read, spec_status
   specos update [--check]           Install the latest release when it is newer
@@ -53,8 +58,75 @@ fn main() -> ExitCode {
     }
 }
 
+/// Takes `--name <value>` out of `args`.
+fn take_value(args: &mut Vec<String>, name: &str) -> Result<Option<String>> {
+    let Some(at) = args.iter().position(|a| a == name) else {
+        return Ok(None);
+    };
+    if at + 1 >= args.len() {
+        bail!("{name} needs a value");
+    }
+    let value = args.remove(at + 1);
+    args.remove(at);
+    Ok(Some(value))
+}
+
+/// Takes the flag `name` out of `args`; whether it was there.
+fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
+    let before = args.len();
+    args.retain(|a| a != name);
+    args.len() != before
+}
+
+/// Where else `specos check` writes its report.
+#[derive(Default)]
+struct Outputs {
+    json_out: Option<String>,
+    summary: Option<String>,
+    html: Option<String>,
+    annotate: bool,
+}
+
+impl Outputs {
+    fn take(args: &mut Vec<String>) -> Result<Self> {
+        Ok(Outputs {
+            json_out: take_value(args, "--json-out")?,
+            summary: take_value(args, "--summary")?,
+            html: take_value(args, "--html")?,
+            annotate: take_flag(args, "--annotate"),
+        })
+    }
+
+    fn write(&self, report: &check::Report) -> Result<()> {
+        if let Some(path) = &self.json_out {
+            std::fs::write(path, serde_json::to_string_pretty(report)?)
+                .with_context(|| format!("writing {path}"))?;
+        }
+        if let Some(path) = &self.summary {
+            use std::io::Write as _;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut f| f.write_all(report::summary(report).as_bytes()))
+                .with_context(|| format!("writing {path}"))?;
+        }
+        if let Some(path) = &self.html {
+            std::fs::write(path, report::html(report))
+                .with_context(|| format!("writing {path}"))?;
+        }
+        if self.annotate {
+            for line in report::annotations(report) {
+                println!("{line}");
+            }
+        }
+        Ok(())
+    }
+}
+
 fn run() -> Result<ExitCode> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let outputs = Outputs::take(&mut args)?;
     let json = args.iter().any(|a| a == "--json");
     let rest: Vec<&str> = args
         .iter()
@@ -120,6 +192,7 @@ fn run() -> Result<ExitCode> {
             } else {
                 println!("{}", check::render(&report));
             }
+            outputs.write(&report)?;
             if !report.ok {
                 return Ok(ExitCode::from(1));
             }
@@ -164,4 +237,53 @@ fn new_spec(name: &str) -> Result<()> {
     )?;
     println!("{}", path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // spec: report.R4
+    #[test]
+    fn one_report_goes_to_every_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n).display().to_string();
+        let mut args: Vec<String> = [
+            "check",
+            "login",
+            "--json-out",
+            &at("r.json"),
+            "--summary",
+            &at("s.md"),
+            "--annotate",
+            "--html",
+            &at("r.html"),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let outputs = Outputs::take(&mut args).unwrap();
+        assert_eq!(args, ["check", "login"]);
+        assert!(outputs.annotate);
+        std::fs::write(at("s.md"), "before\n").unwrap();
+        let report = check::Report {
+            ok: true,
+            passed: 0,
+            total: 0,
+            specs: vec![],
+            unknown_tags: vec![],
+        };
+        outputs.write(&report).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(at("r.json")).unwrap()).unwrap();
+        assert_eq!(json["ok"], true);
+        let md = std::fs::read_to_string(at("s.md")).unwrap();
+        assert!(md.starts_with("before\n### ✅ SpecOS"), "{md}");
+        assert!(
+            std::fs::read_to_string(at("r.html"))
+                .unwrap()
+                .starts_with("<!DOCTYPE html>")
+        );
+        assert!(take_value(&mut vec!["--html".into()], "--html").is_err());
+    }
 }

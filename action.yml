@@ -1,0 +1,98 @@
+name: SpecOS check
+description: Run specos check, the tests and Bend laws linked to every requirement in specs/, and fail when one is not met.
+branding:
+  icon: check-square
+  color: green
+
+inputs:
+  specs:
+    description: Specs to check, separated by spaces (such as "posts feed"). Empty checks them all.
+    default: ""
+  specos-version:
+    description: The SpecOS release to use, such as v0.1.1. Empty uses the tag this action was pinned to, or the latest release.
+    default: ""
+  codeos-version:
+    description: The CodeOS release that runs the tests, such as v0.4.42. Empty uses the latest.
+    default: ""
+  bend:
+    description: Install Bend to check the laws in bend/. auto installs it when a LAWS.bend exists under bend/; true or false force it.
+    default: auto
+  working-directory:
+    description: The project root, where specs/ lives.
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - name: Install SpecOS and CodeOS
+      shell: bash
+      env:
+        SPECOS_VERSION: ${{ inputs.specos-version }}
+        CODEOS_VERSION: ${{ inputs.codeos-version }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        set -euo pipefail
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) target=x86_64-unknown-linux-musl ;;
+          Linux-aarch64|Linux-arm64) target=aarch64-unknown-linux-musl ;;
+          Darwin-arm64) target=aarch64-apple-darwin ;;
+          Darwin-x86_64) target=x86_64-apple-darwin ;;
+          *) echo "::error::no SpecOS build for $(uname -s) $(uname -m)"; exit 1 ;;
+        esac
+        bin="$RUNNER_TEMP/specos-bin"
+        mkdir -p "$bin"
+        sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+        # fetch <repo> <name> <tag or empty>: the release binary, checked against its .sha256.
+        fetch() {
+          local base="https://github.com/feryadialoi/$1/releases"
+          local url="$base/latest/download"
+          if [ -n "$3" ]; then url="$base/download/$3"; fi
+          local file="$2-$target.tar.gz" tmp
+          tmp="$(mktemp -d)"
+          curl -fsSL -o "$tmp/$file" "$url/$file"
+          curl -fsSL -o "$tmp/$file.sha256" "$url/$file.sha256"
+          if [ "$(sha256 "$tmp/$file")" != "$(cut -d' ' -f1 < "$tmp/$file.sha256")" ]; then
+            echo "::error::$file does not match its SHA-256 sum"; exit 1
+          fi
+          tar -xzf "$tmp/$file" -C "$tmp"
+          install -m 755 "$(find "$tmp" -type f -name "$2" | head -n1)" "$bin/$2"
+          rm -rf "$tmp"
+        }
+        specos="$SPECOS_VERSION"
+        if [ -z "$specos" ] && [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then specos="$ACTION_REF"; fi
+        fetch specos specos "$specos"
+        fetch codeos codeos "$CODEOS_VERSION"
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/specos" --version
+        "$bin/codeos" --version
+
+    - name: Install Bend
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BEND: ${{ inputs.bend }}
+        BEND_NO_TELEMETRY: "1"
+      run: |
+        set -euo pipefail
+        want="$BEND"
+        if [ "$want" = auto ]; then
+          if [ -d bend ] && [ -n "$(find bend -name LAWS.bend -print -quit)" ]; then want=true; else want=false; fi
+        fi
+        if [ "$want" = true ]; then
+          curl -fsSL https://bend-lang.com/install.sh | sh >/dev/null
+          echo "$HOME/.bend/bin" >> "$GITHUB_PATH"
+          echo "Bend installed"
+        else
+          echo "no LAWS.bend under bend/: Bend skipped"
+        fi
+
+    - name: specos check
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SPECS: ${{ inputs.specs }}
+        BEND_NO_TELEMETRY: "1"
+      run: |
+        set -euo pipefail
+        # shellcheck disable=SC2086
+        specos check $SPECS

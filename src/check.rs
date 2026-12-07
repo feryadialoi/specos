@@ -20,6 +20,9 @@ pub struct TestRun {
     pub note: String,
     /// Set when the test could not be run at all (runner missing, bad answer).
     pub error: Option<String>,
+    /// The test was skipped or ignored: it ran nothing, so it proves nothing.
+    #[serde(default)]
+    pub skipped: bool,
     /// Set for a Bend law instead of a test.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub law: Option<LawState>,
@@ -33,9 +36,23 @@ pub struct Failure {
     pub message: String,
 }
 
+/// Every test of one file, run at once: the run, and each test's own result where the tool
+/// names them (`status` is passed, failed or skipped).
+#[derive(Debug, Clone, Default)]
+pub struct FileRun {
+    pub run: TestRun,
+    pub tests: Vec<(String, String)>,
+    pub skipped: usize,
+}
+
 /// Runs one test. The real one calls `codeos test`; tests use a fake.
 pub trait Runner: Sync {
     fn run(&self, root: &Path, file: &str, line: usize) -> TestRun;
+
+    /// Every test in `file` at once; None when this runner cannot.
+    fn run_file(&self, _root: &Path, _file: &str) -> Option<FileRun> {
+        None
+    }
 
     /// What `bend PROOF.bend --check-only` prints in the folder `dir`.
     fn bend(&self, root: &Path, dir: &str) -> Result<String, String> {
@@ -69,23 +86,42 @@ struct CodeosAnswer {
     failures: Vec<CodeosFailure>,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    tests: Vec<CodeosTest>,
+    #[serde(default)]
+    skipped: usize,
+}
+
+#[derive(Deserialize)]
+struct CodeosTest {
+    name: String,
+    status: String,
 }
 
 pub const CODEOS_MISSING: &str =
     "codeos not found: install CodeOS (github.com/feryadialoi/codeos), it runs the tests";
 
-impl Runner for Codeos {
-    fn run(&self, root: &Path, file: &str, line: usize) -> TestRun {
+impl Codeos {
+    /// `codeos test <target> --json`, read.
+    fn answer(root: &Path, target: &str) -> FileRun {
         let out = Command::new("codeos")
-            .args(["test", &format!("{file}:{line}"), "--json"])
+            .args(["test", target, "--json"])
             .current_dir(root)
             .output();
         let out = match out {
             Ok(out) => out,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return TestRun::error(CODEOS_MISSING);
+                return FileRun {
+                    run: TestRun::error(CODEOS_MISSING),
+                    ..Default::default()
+                };
             }
-            Err(e) => return TestRun::error(&format!("codeos test: {e}")),
+            Err(e) => {
+                return FileRun {
+                    run: TestRun::error(&format!("codeos test: {e}")),
+                    ..Default::default()
+                };
+            }
         };
         let stdout = String::from_utf8_lossy(&out.stdout);
         parse_codeos(&stdout).unwrap_or_else(|| {
@@ -95,20 +131,41 @@ impl Runner for Codeos {
             } else {
                 stderr
             };
-            TestRun::error(&format!("codeos test gave no answer: {}", text.trim()))
+            FileRun {
+                run: TestRun::error(&format!("codeos test gave no answer: {}", text.trim())),
+                ..Default::default()
+            }
         })
     }
 }
 
+impl Runner for Codeos {
+    fn run(&self, root: &Path, file: &str, line: usize) -> TestRun {
+        let answer = Codeos::answer(root, &format!("{file}:{line}"));
+        let mut run = answer.run;
+        // A run where tests were skipped and none passed proved nothing.
+        if run.passed && answer.skipped > 0 && !answer.tests.iter().any(|(_, s)| s == "passed") {
+            run = TestRun::skipped();
+        }
+        run
+    }
+
+    fn run_file(&self, root: &Path, file: &str) -> Option<FileRun> {
+        Some(Codeos::answer(root, file))
+    }
+}
+
 /// Reads what `codeos test --json` printed; None when it is not its JSON.
-fn parse_codeos(stdout: &str) -> Option<TestRun> {
+fn parse_codeos(stdout: &str) -> Option<FileRun> {
     let a = serde_json::from_str::<CodeosAnswer>(stdout.trim()).ok()?;
     if a.ok == Some(false) {
-        return Some(TestRun::error(
-            &a.error.unwrap_or_else(|| "codeos test failed".into()),
-        ));
+        return Some(FileRun {
+            run: TestRun::error(&a.error.unwrap_or_else(|| "codeos test failed".into())),
+            ..Default::default()
+        });
     }
-    Some(TestRun {
+    let tests = a.tests.into_iter().map(|t| (t.name, t.status)).collect();
+    let run = TestRun {
         passed: a.passed,
         summary: a.summary,
         failures: a
@@ -128,8 +185,12 @@ fn parse_codeos(stdout: &str) -> Option<TestRun> {
             })
             .collect(),
         note: a.note.unwrap_or_default(),
-        error: None,
-        law: None,
+        ..Default::default()
+    };
+    Some(FileRun {
+        run,
+        tests,
+        skipped: a.skipped,
     })
 }
 
@@ -137,6 +198,23 @@ impl TestRun {
     pub fn error(message: &str) -> Self {
         TestRun {
             error: Some(message.to_string()),
+            ..Default::default()
+        }
+    }
+
+    pub fn skipped() -> Self {
+        TestRun {
+            skipped: true,
+            summary: "SKIPPED".into(),
+            note: "the test was skipped, so it proves nothing".into(),
+            ..Default::default()
+        }
+    }
+
+    fn passed() -> Self {
+        TestRun {
+            passed: true,
+            summary: "PASSED".into(),
             ..Default::default()
         }
     }
@@ -240,9 +318,9 @@ pub fn check(
         .collect();
     let (laws, tests): (Vec<&Tag>, Vec<&Tag>) = wanted.iter().partition(|t| is_law(t));
 
-    let mut places: Vec<(String, usize)> = tests
+    let mut places: Vec<Place> = tests
         .iter()
-        .map(|t| (t.file.clone(), t.test_line))
+        .map(|t| (t.file.clone(), t.test_line, t.test_name.clone()))
         .collect();
     places.sort();
     places.dedup();
@@ -267,12 +345,12 @@ pub fn check(
                     run: runs[&(t.file.clone(), t.test_line)].clone(),
                 })
                 .collect();
-            let status = if tests.is_empty() {
-                Status::NoTest
-            } else if tests.iter().all(|t| t.run.passed) {
-                Status::Pass
-            } else {
+            let status = if tests.iter().any(|t| !t.run.passed && !t.run.skipped) {
                 Status::Fail
+            } else if tests.is_empty() || tests.iter().any(|t| t.run.skipped) {
+                Status::NoTest
+            } else {
+                Status::Pass
             };
             reqs.push(RequirementReport {
                 id: req.id.clone(),
@@ -387,15 +465,26 @@ fn prove_all(
     runs
 }
 
+/// A test to run: its file, its line and its name when known.
+type Place = (String, usize, Option<String>);
+
+/// Runs every place, a few at a time. A file with several tagged tests runs once, and each
+/// test takes its own result from that run; a test the file run cannot answer for (it failed,
+/// or the tool names no tests and something was not clean) runs again on its own.
 fn run_all(
     root: &Path,
-    places: &[(String, usize)],
+    places: &[Place],
     runner: &dyn Runner,
 ) -> BTreeMap<(String, usize), TestRun> {
+    let mut by_file: BTreeMap<&str, Vec<&Place>> = BTreeMap::new();
+    for p in places {
+        by_file.entry(p.0.as_str()).or_default().push(p);
+    }
+    let jobs: Vec<Vec<&Place>> = by_file.into_values().collect();
     let workers = std::thread::available_parallelism()
         .map(|n| n.get().min(4))
         .unwrap_or(2)
-        .min(places.len().max(1));
+        .min(jobs.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(BTreeMap::new());
     std::thread::scope(|s| {
@@ -403,16 +492,49 @@ fn run_all(
             s.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((file, line)) = places.get(i) else {
+                    let Some(job) = jobs.get(i) else {
                         break;
                     };
-                    let run = runner.run(root, file, *line);
-                    results.lock().unwrap().insert((file.clone(), *line), run);
+                    let whole = match job.as_slice() {
+                        [_, _, ..] => runner.run_file(root, &job[0].0),
+                        _ => None,
+                    };
+                    for (file, line, name) in job.iter().copied() {
+                        let run = whole
+                            .as_ref()
+                            .and_then(|w| from_file(w, name.as_deref()))
+                            .unwrap_or_else(|| runner.run(root, file, *line));
+                        results.lock().unwrap().insert((file.clone(), *line), run);
+                    }
                 }
             });
         }
     });
     results.into_inner().unwrap()
+}
+
+/// One test's result taken from its file's run, or None when the run does not settle it.
+fn from_file(whole: &FileRun, name: Option<&str>) -> Option<TestRun> {
+    if whole.run.error.is_some() {
+        return None;
+    }
+    if whole.tests.is_empty() {
+        // The tool names no tests: a clean run passes them all, anything else is asked again.
+        return (whole.run.passed && whole.skipped == 0).then(TestRun::passed);
+    }
+    let name = name?;
+    let suffix = format!("::{name}");
+    let hits: Vec<&str> = whole
+        .tests
+        .iter()
+        .filter(|(n, _)| n == name || n.ends_with(&suffix))
+        .map(|(_, s)| s.as_str())
+        .collect();
+    match hits.as_slice() {
+        ["passed"] => Some(TestRun::passed()),
+        ["skipped"] => Some(TestRun::skipped()),
+        _ => None,
+    }
 }
 
 /// The report as text for a person or an agent.
@@ -449,6 +571,10 @@ pub fn render(report: &Report) -> String {
                     for line in why.lines().filter(|l| !l.trim().is_empty()).take(4) {
                         let _ = writeln!(out, "        {line}");
                     }
+                    continue;
+                }
+                if test.run.skipped {
+                    let _ = writeln!(out, "  · {id:<3} {}  SKIPPED", test.label());
                     continue;
                 }
                 let state = if test.run.passed { "" } else { "  FAIL" };
@@ -501,6 +627,11 @@ pub mod tests {
     /// `bend_output`, or is missing when it is None.
     pub struct Fake {
         pub failing: Vec<&'static str>,
+        /// Tests whose line holds one of these are skipped.
+        pub skipping: Vec<&'static str>,
+        /// Answer file runs too, naming each `fn` in the file.
+        pub by_file: bool,
+        pub file_calls: Mutex<Vec<String>>,
         pub calls: Mutex<HashMap<(String, usize), usize>>,
         pub bend_output: Option<String>,
         pub bend_calls: Mutex<Vec<String>>,
@@ -510,6 +641,9 @@ pub mod tests {
         pub fn new(failing: Vec<&'static str>) -> Self {
             Fake {
                 failing,
+                skipping: Vec::new(),
+                by_file: false,
+                file_calls: Mutex::new(Vec::new()),
                 calls: Mutex::new(HashMap::new()),
                 bend_output: None,
                 bend_calls: Mutex::new(Vec::new()),
@@ -518,6 +652,37 @@ pub mod tests {
     }
 
     impl Runner for Fake {
+        fn run_file(&self, root: &Path, file: &str) -> Option<FileRun> {
+            if !self.by_file {
+                return None;
+            }
+            self.file_calls.lock().unwrap().push(file.to_string());
+            let text = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+            let tests: Vec<(String, String)> = text
+                .lines()
+                .filter_map(|l| crate::tags::test_name(l).map(|n| (l, n)))
+                .map(|(l, n)| {
+                    let status = if self.skipping.iter().any(|s| l.contains(s)) {
+                        "skipped"
+                    } else if self.failing.iter().any(|s| l.contains(s)) {
+                        "failed"
+                    } else {
+                        "passed"
+                    };
+                    (format!("tests::{n}"), status.to_string())
+                })
+                .collect();
+            let passed = tests.iter().all(|(_, s)| s == "passed");
+            Some(FileRun {
+                run: TestRun {
+                    passed,
+                    ..Default::default()
+                },
+                tests,
+                skipped: 0,
+            })
+        }
+
         fn bend(&self, _root: &Path, dir: &str) -> Result<String, String> {
             self.bend_calls.lock().unwrap().push(dir.to_string());
             self.bend_output
@@ -534,6 +699,9 @@ pub mod tests {
                 .or_default() += 1;
             let text = std::fs::read_to_string(root.join(file)).unwrap_or_default();
             let src = text.lines().nth(line - 1).unwrap_or("");
+            if self.skipping.iter().any(|n| src.contains(n)) {
+                return TestRun::skipped();
+            }
             let passed = !self.failing.iter().any(|n| src.contains(n));
             TestRun {
                 passed,
@@ -680,14 +848,72 @@ pub mod tests {
         assert!(!report.ok);
     }
 
+    // spec: check.R4
+    #[test]
+    fn a_skipped_test_proves_nothing() {
+        let (dir, specs, tags) = setup();
+        let mut runner = Fake::new(vec![]);
+        runner.skipping = vec!["wrong_password"];
+        let report = check(dir.path(), &specs, &specs, &tags, &runner);
+        let r1 = &report.specs[0].requirements[0];
+        assert_eq!(r1.status, Status::NoTest);
+        assert!(r1.tests[0].run.skipped);
+        assert!(!report.ok);
+        let text = render(&report);
+        assert!(
+            text.contains("· R1  wrong_password  a.rs:2  SKIPPED"),
+            "{text}"
+        );
+
+        // A skip read from codeos: skipped tests and none passed.
+        let out = r#"{"ok":true,"passed":true,"skipped":1,"tests":[{"name":"TestA","status":"skipped"}]}"#;
+        let answer = parse_codeos(out).unwrap();
+        assert_eq!(answer.skipped, 1);
+        assert_eq!(answer.tests, [("TestA".to_string(), "skipped".to_string())]);
+    }
+
+    // spec: check.R5
+    #[test]
+    fn a_file_runs_once_and_only_unsettled_tests_run_alone() {
+        let (dir, specs, tags) = setup();
+        let mut runner = Fake::new(vec!["lockout"]);
+        runner.by_file = true;
+        runner.skipping = vec!["stray"];
+        let report = check(dir.path(), &specs, &specs, &tags, &runner);
+        assert_eq!(*runner.file_calls.lock().unwrap(), ["a.rs"]);
+        let calls = runner.calls.lock().unwrap();
+        // wrong_password passed in the file run; only the failing lockout ran again alone.
+        assert_eq!(calls.get(&("a.rs".to_string(), 2)), None);
+        assert_eq!(calls[&("a.rs".to_string(), 4)], 1);
+        drop(calls);
+        let r = &report.specs[0].requirements;
+        assert!(r[0].tests.iter().any(|t| t.line == 2 && t.run.passed));
+        assert_eq!(r[1].status, Status::Fail);
+
+        // A tool that names no tests: a clean file run passes them all.
+        let whole = FileRun {
+            run: TestRun::passed(),
+            ..Default::default()
+        };
+        assert!(from_file(&whole, Some("x")).unwrap().passed);
+        let unclean = FileRun {
+            run: TestRun::passed(),
+            skipped: 1,
+            ..Default::default()
+        };
+        assert!(from_file(&unclean, Some("x")).is_none());
+    }
+
     #[test]
     fn reads_codeos_json() {
         let out = r#"{"ok":true,"passed":false,"label":"TestA","note":null,"summary":"FAIL","failures":[{"place":"a_test.go:8","message":["want 401, got 403","more"]}]}"#;
-        let run = parse_codeos(out).unwrap();
+        let run = parse_codeos(out).unwrap().run;
         assert!(!run.passed);
         assert_eq!(run.failures[0].place, "a_test.go:8");
         assert_eq!(run.failures[0].message, "want 401, got 403\nmore");
-        let run = parse_codeos(r#"{"ok":false,"error":"no such file"}"#).unwrap();
+        let run = parse_codeos(r#"{"ok":false,"error":"no such file"}"#)
+            .unwrap()
+            .run;
         assert_eq!(run.error.as_deref(), Some("no such file"));
         assert!(parse_codeos("panic").is_none());
     }

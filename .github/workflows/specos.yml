@@ -1,0 +1,28 @@
+# SpecOS checks its own specs with its own action: every requirement in specs/ must have a
+# passing test, or the run fails. The action comes from this checkout (uses: ./), so a change
+# to action.yml is tried here before anyone else uses it; specos itself is the latest release.
+name: specos
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: specos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # A push already runs it; a pull request runs it only when it comes from a fork.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./

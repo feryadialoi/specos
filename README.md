@@ -174,12 +174,13 @@ Every command except `new` takes `--json`. Full reference: [docs/cli.md](docs/cl
 
 ## 🧪 SpecOS checks itself
 
-SpecOS's own requirements are in [`specs/`](specs), and its tests are tagged:
+SpecOS's own requirements are in [`specs/`](specs), and its tests are tagged. Every push runs
+[its own action](docs/ci.md) on them ([`.github/workflows/specos.yml`](.github/workflows/specos.yml)):
 
 ```
 $ specos check
 ...
-19 of 19 requirements pass
+29 of 29 requirements pass
 ```
 
 ## 📄 License

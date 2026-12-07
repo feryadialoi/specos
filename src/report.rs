@@ -107,6 +107,13 @@ pub fn summary(report: &Report) -> String {
         }
         out.push('\n');
     }
+    if let Some(st) = &report.strict {
+        let _ = writeln!(
+            out,
+            "**Strict:** {}\n",
+            crate::strict::render(st).replace('\n', "<br>")
+        );
+    }
     out.push_str("| Spec | Pass | Total |\n|---|---|---|\n");
     for spec in &report.specs {
         let _ = writeln!(

@@ -8,6 +8,7 @@ mod report;
 mod session;
 mod snapshot;
 mod spec;
+mod strict;
 mod tags;
 mod update;
 
@@ -32,6 +33,9 @@ Usage:
       --summary <file>              Also append a Markdown summary (GitHub: $GITHUB_STEP_SUMMARY)
       --html <file>                 Also write the traceability page
       --annotate                    Also print GitHub annotations on what needs work
+      --strict [--base <ref>]       Also run each requirement new since <ref> (default main)
+                                    with the changed code as it was there, and warn when its
+                                    tests still pass
   specos lint [<spec>...] [--json] Requirements a test cannot prove as written; exit 1 on any
       --annotate                    Also print them as GitHub warnings
   specos diff [--base <ref>] [--json] Requirements and laws added, changed or removed since
@@ -128,6 +132,9 @@ impl Outputs {
             for line in report::annotations(report) {
                 println!("{line}");
             }
+            for line in report.strict.iter().flat_map(strict::annotations) {
+                println!("{line}");
+            }
         }
         Ok(())
     }
@@ -138,6 +145,7 @@ fn run() -> Result<ExitCode> {
     let outputs = Outputs::take(&mut args)?;
     let base = take_value(&mut args, "--base")?;
     let allow_removals = take_flag(&mut args, "--allow-removals");
+    let strict = take_flag(&mut args, "--strict");
     let json = args.iter().any(|a| a == "--json");
     let rest: Vec<&str> = args
         .iter()
@@ -234,11 +242,24 @@ fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             let all_tags = tags::scan(&root);
-            let report = check::check(&root, &chosen, &specs, &all_tags, &check::Codeos);
+            let mut report = check::check(&root, &chosen, &specs, &all_tags, &check::Codeos);
+            if strict {
+                // The worktree builds into the project's own target folder, not a fresh one.
+                if std::env::var_os("CARGO_TARGET_DIR").is_none() && root.join("target").is_dir() {
+                    // SAFETY: no other thread is running yet.
+                    unsafe { std::env::set_var("CARGO_TARGET_DIR", root.join("target")) };
+                }
+                let base = base.as_deref().unwrap_or("main");
+                let s = strict::strict(&root, base, &specs, &all_tags, &report, &check::Codeos)?;
+                report.strict = Some(s);
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!("{}", check::render(&report));
+                if let Some(s) = &report.strict {
+                    println!("{}", strict::render(s));
+                }
             }
             outputs.write(&report)?;
             if !report.ok {
@@ -331,6 +352,7 @@ mod tests {
             total: 0,
             specs: vec![],
             unknown_tags: vec![],
+            strict: None,
         };
         outputs.write(&report).unwrap();
         let json: serde_json::Value =

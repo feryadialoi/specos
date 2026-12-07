@@ -274,6 +274,9 @@ pub struct Report {
     pub specs: Vec<SpecReport>,
     /// Tags that name a spec or requirement that does not exist.
     pub unknown_tags: Vec<Tag>,
+    /// With --strict: the requirements tried without the change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strict: Option<crate::strict::Strict>,
 }
 
 impl Report {
@@ -390,6 +393,7 @@ pub fn check(
         total,
         specs: reports,
         unknown_tags: unknown,
+        strict: None,
     }
 }
 
@@ -634,6 +638,8 @@ pub mod tests {
         pub skipping: Vec<&'static str>,
         /// Answer file runs too, naming each `fn` in the file.
         pub by_file: bool,
+        /// (test marker, file, text): that test fails unless the file holds the text.
+        pub needs: Vec<(&'static str, &'static str, &'static str)>,
         pub file_calls: Mutex<Vec<String>>,
         pub calls: Mutex<HashMap<(String, usize), usize>>,
         pub bend_output: Option<String>,
@@ -646,6 +652,7 @@ pub mod tests {
                 failing,
                 skipping: Vec::new(),
                 by_file: false,
+                needs: Vec::new(),
                 file_calls: Mutex::new(Vec::new()),
                 calls: Mutex::new(HashMap::new()),
                 bend_output: None,
@@ -705,7 +712,13 @@ pub mod tests {
             if self.skipping.iter().any(|n| src.contains(n)) {
                 return TestRun::skipped();
             }
-            let passed = !self.failing.iter().any(|n| src.contains(n));
+            let unmet = self.needs.iter().any(|(marker, file, text)| {
+                src.contains(marker)
+                    && !std::fs::read_to_string(root.join(file))
+                        .unwrap_or_default()
+                        .contains(text)
+            });
+            let passed = !unmet && !self.failing.iter().any(|n| src.contains(n));
             TestRun {
                 passed,
                 summary: if passed {

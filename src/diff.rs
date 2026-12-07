@@ -88,7 +88,7 @@ fn files_at(root: &Path, rev: &str, dir: &str) -> Result<Vec<(String, String)>> 
 }
 
 /// The specs at commit `rev`.
-fn specs_at(root: &Path, rev: &str) -> Result<Vec<Spec>> {
+pub fn specs_at(root: &Path, rev: &str) -> Result<Vec<Spec>> {
     let mut specs = Vec::new();
     for (path, text) in files_at(root, rev, SPECS_DIR)? {
         let Some(id) = path

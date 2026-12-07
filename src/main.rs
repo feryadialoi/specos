@@ -1,6 +1,7 @@
 mod bend;
 mod check;
 mod hook;
+mod lint;
 mod mcp;
 mod report;
 mod session;
@@ -30,6 +31,8 @@ Usage:
       --summary <file>              Also append a Markdown summary (GitHub: $GITHUB_STEP_SUMMARY)
       --html <file>                 Also write the traceability page
       --annotate                    Also print GitHub annotations on what needs work
+  specos lint [<spec>...] [--json] Requirements a test cannot prove as written; exit 1 on any
+      --annotate                    Also print them as GitHub warnings
   specos hook                       Claude Code hooks (SessionStart, Stop), JSON on stdin
   specos mcp                        MCP server on stdio: spec_read, spec_status
   specos update [--check]           Install the latest release when it is newer
@@ -170,17 +173,28 @@ fn run() -> Result<ExitCode> {
                 println!("{}", mcp::describe(&root, spec, &all_tags));
             }
         }
+        ["lint", names @ ..] => {
+            let specs = spec::load_all(&root()?)?;
+            let chosen = choose(&specs, names)?;
+            let findings = lint::lint(&chosen);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&findings)?);
+            } else {
+                println!("{}", lint::render(&findings));
+            }
+            if outputs.annotate {
+                for line in lint::annotations(&findings) {
+                    println!("{line}");
+                }
+            }
+            if !findings.is_empty() {
+                return Ok(ExitCode::from(1));
+            }
+        }
         ["check", names @ ..] => {
             let root = root()?;
             let specs = spec::load_all(&root)?;
-            let chosen = if names.is_empty() {
-                specs.clone()
-            } else {
-                names
-                    .iter()
-                    .map(|n| mcp::find(&specs, &spec::normalize_id(n)).cloned())
-                    .collect::<Result<Vec<_>>>()?
-            };
+            let chosen = choose(&specs, names)?;
             if chosen.is_empty() {
                 println!("{}", mcp::list(&specs));
                 return Ok(ExitCode::SUCCESS);
@@ -200,6 +214,17 @@ fn run() -> Result<ExitCode> {
         _ => bail!("unknown command: {} (see specos --help)", rest.join(" ")),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The specs named, or all of them when none is.
+fn choose(specs: &[spec::Spec], names: &[&str]) -> Result<Vec<spec::Spec>> {
+    if names.is_empty() {
+        return Ok(specs.to_vec());
+    }
+    names
+        .iter()
+        .map(|n| mcp::find(specs, &spec::normalize_id(n)).cloned())
+        .collect()
 }
 
 fn root() -> Result<PathBuf> {

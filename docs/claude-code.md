@@ -7,11 +7,11 @@ finishing while a spec it worked on is not met.
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/feryadialoi/specos/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/feryadialoi/specos/main/install.sh | sh
 ```
 
-This builds the `specos` binary with `cargo install`, adds the `specos` plugin marketplace and
-installs the plugin `specos@specos`. Restart Claude Code (or run `/reload-plugins`) afterwards.
+This downloads the prebuilt `specos` binary into `~/.local/bin`, adds the `specos` plugin
+marketplace and installs the plugin `specos@specos`. `specos update` installs newer releases. Restart Claude Code (or run `/reload-plugins`) afterwards.
 
 SpecOS runs tests through [CodeOS](https://github.com/feryadialoi/codeos); install it too.
 

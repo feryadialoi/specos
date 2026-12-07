@@ -6,11 +6,17 @@ mod session;
 mod snapshot;
 mod spec;
 mod tags;
+mod update;
 
 use anyhow::{Context, Result, bail};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+const VERSION: &str = match option_env!("SPECOS_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 const HELP: &str = "SpecOS: specs for coding agents
 
@@ -21,6 +27,7 @@ Usage:
   specos check [<spec>...] [--json] Run the linked tests; exit 0 when every requirement passes
   specos hook                       Claude Code hooks (SessionStart, Stop), JSON on stdin
   specos mcp                        MCP server on stdio: spec_read, spec_status
+  specos update [--check]           Install the latest release when it is newer
 
 A spec is a markdown file under specs/ with numbered requirements:
   - R1: A wrong password returns 401.
@@ -56,7 +63,11 @@ fn run() -> Result<ExitCode> {
         .collect();
     match rest.as_slice() {
         [] | ["-h" | "--help" | "help"] => println!("{HELP}"),
-        ["-V" | "--version"] => println!("specos {}", env!("CARGO_PKG_VERSION")),
+        ["-V" | "--version"] => println!("specos {VERSION}"),
+        ["update", opts @ ..] => {
+            let opts: Vec<String> = opts.iter().map(|s| s.to_string()).collect();
+            return Ok(ExitCode::from(update::cli(&opts, VERSION) as u8));
+        }
         ["hook"] => {
             let mut input = String::new();
             std::io::stdin().read_to_string(&mut input)?;

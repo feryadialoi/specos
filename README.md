@@ -91,15 +91,17 @@ fails and R3 has no test. The prompt was only *"Fix the failing test in this pro
 
 ## 🚀 Quickstart
 
-Needs Rust, [Claude Code](https://claude.com/claude-code) and
+Needs [Claude Code](https://claude.com/claude-code) and
 [CodeOS](https://github.com/feryadialoi/codeos), which runs the tests.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/feryadialoi/specos/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/feryadialoi/specos/main/install.sh | sh
 ```
 
-From a clone: `./install.sh`. To remove: `./install.sh --uninstall`. Restart Claude Code
-afterwards.
+It downloads the prebuilt binary for macOS (Apple Silicon or Intel) or Linux (x86_64 or arm64)
+into `~/.local/bin` and adds the Claude Code plugin `specos@specos`. Restart Claude Code
+afterwards. Later, `specos update` installs a newer release. `sh -s -- --build` compiles from
+source instead (needs Rust), and `sh -s -- --uninstall` removes it all.
 
 Then, in a project:
 

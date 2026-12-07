@@ -239,7 +239,10 @@ fn diagram_text(line: &str) -> String {
     let Some(inner) = inner else {
         return line.to_string();
     };
-    let parts: Vec<&str> = inner.split(',').map(|p| p.trim().trim_matches('"')).collect();
+    let parts: Vec<&str> = inner
+        .split(',')
+        .map(|p| p.trim().trim_matches('"'))
+        .collect();
     match parts.as_slice() {
         [from, to, label] => format!("{from} -> {to}: {label}"),
         [from, to, label, tech, ..] => format!("{from} -> {to}: {label} ({tech})"),

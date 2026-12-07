@@ -12,6 +12,7 @@ holds `specs/`.
 | `specos hook` | The Claude Code hooks; reads the hook JSON on stdin | 0 |
 | `specos mcp` | MCP server on stdio | 0 |
 | `specos --version` | Print the version | 0 |
+| `specos update [--check] [--force]` | Install the latest release when it is newer (`--check` only says so) | 0, or 1 when `--check` finds a newer one |
 
 A spec can be named by id (`login`, `auth/reset`) or by path (`specs/login.md`). Exit code 2
 means a usage error, such as an unknown spec or no `specs/` folder.

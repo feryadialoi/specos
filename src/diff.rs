@@ -1,0 +1,587 @@
+//! `specos diff`: what a change did to the specs and the Bend laws since a base commit. A
+//! requirement or law that was removed, or a law whose statement changed, weakens what the
+//! project promises, so it fails the diff unless removals are allowed.
+
+use crate::spec::{self, SPECS_DIR, Spec};
+use crate::tags;
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Added,
+    Changed,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Item {
+    pub change: Change,
+    /// `requirement` or `law`.
+    pub kind: &'static str,
+    /// The spec file or the LAWS.bend file.
+    pub file: String,
+    /// Its line now, or its line at the base when it was removed.
+    pub line: usize,
+    /// `posts.R3`, or a law's name.
+    pub name: String,
+    pub before: String,
+    pub after: String,
+}
+
+impl Item {
+    /// It lowers what the project promises: a requirement or law gone, or a law restated.
+    pub fn weakens(&self) -> bool {
+        self.change == Change::Removed || (self.kind == "law" && self.change == Change::Changed)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Diff {
+    pub base: String,
+    pub items: Vec<Item>,
+}
+
+impl Diff {
+    pub fn weakened(&self) -> bool {
+        self.items.iter().any(Item::weakens)
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .context("running git")?;
+    if !out.status.success() {
+        bail!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The commit where the current branch left `base`.
+pub fn merge_base(root: &Path, base: &str) -> Result<String> {
+    Ok(git(root, &["merge-base", base, "HEAD"])
+        .with_context(|| format!("no common commit with {base}; fetch it first"))?
+        .trim()
+        .to_string())
+}
+
+/// Files under `dir` at commit `rev`, relative to `root`, with their text.
+fn files_at(root: &Path, rev: &str, dir: &str) -> Result<Vec<(String, String)>> {
+    let list = git(root, &["ls-tree", "-r", "--name-only", rev, "--", dir])?;
+    let mut out = Vec::new();
+    for path in list.lines().filter(|p| !p.is_empty()) {
+        let text = git(root, &["show", &format!("{rev}:./{path}")])?;
+        out.push((path.to_string(), text));
+    }
+    Ok(out)
+}
+
+/// The specs at commit `rev`.
+fn specs_at(root: &Path, rev: &str) -> Result<Vec<Spec>> {
+    let mut specs = Vec::new();
+    for (path, text) in files_at(root, rev, SPECS_DIR)? {
+        let Some(id) = path
+            .strip_prefix(&format!("{SPECS_DIR}/"))
+            .and_then(|p| p.strip_suffix(".md"))
+        else {
+            continue;
+        };
+        let s = spec::parse(id, &path, &text);
+        if !s.requirements.is_empty() {
+            specs.push(s);
+        }
+    }
+    Ok(specs)
+}
+
+/// A law: the requirements it is tagged with, its statement and its line.
+#[derive(Debug, Clone, PartialEq)]
+struct Law {
+    tags: Vec<String>,
+    body: String,
+    line: usize,
+}
+
+/// The tagged laws of one LAWS.bend, by name. A law's statement runs from its `law` line to the
+/// next tag, law or definition, compared with its spacing ignored.
+fn laws_in(file: &str, text: &str) -> BTreeMap<String, Law> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut laws: BTreeMap<String, Law> = BTreeMap::new();
+    for tag in tags::scan_text(file, text) {
+        let Some(name) = tag.test_name.clone() else {
+            continue;
+        };
+        let law = laws.entry(name).or_insert_with(|| {
+            let mut body = Vec::new();
+            for l in lines.iter().skip(tag.test_line - 1) {
+                let starts_next = !body.is_empty()
+                    && ["law ", "def ", "type ", "#", "import "]
+                        .iter()
+                        .any(|p| l.starts_with(p));
+                if starts_next {
+                    break;
+                }
+                body.push(l.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+            Law {
+                tags: Vec::new(),
+                body: body
+                    .into_iter()
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                line: tag.test_line,
+            }
+        });
+        law.tags.push(format!("{}.{}", tag.spec, tag.requirement));
+        law.tags.sort();
+        law.tags.dedup();
+    }
+    laws
+}
+
+fn is_laws_file(path: &str) -> bool {
+    path.rsplit('/').next() == Some(crate::bend::LAWS_FILE)
+}
+
+/// The LAWS.bend files in the working tree under bend/, tracked or new.
+fn laws_now(root: &Path) -> Result<Vec<(String, String)>> {
+    let list = git(
+        root,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "bend",
+        ],
+    )?;
+    let mut out = Vec::new();
+    for path in list.lines().filter(|p| is_laws_file(p)) {
+        if let Ok(text) = std::fs::read_to_string(root.join(path)) {
+            out.push((path.to_string(), text));
+        }
+    }
+    Ok(out)
+}
+
+/// Compares two sets of specs and two sets of LAWS.bend files.
+pub fn compare(
+    base: &str,
+    before: &[Spec],
+    after: &[Spec],
+    laws_before: &[(String, String)],
+    laws_after: &[(String, String)],
+) -> Diff {
+    let mut items = Vec::new();
+    let reqs = |specs: &[Spec]| {
+        let mut m = BTreeMap::new();
+        for s in specs {
+            for r in &s.requirements {
+                m.insert(
+                    format!("{}.{}", s.id, r.id),
+                    (s.path.clone(), r.line, r.text.clone()),
+                );
+            }
+        }
+        m
+    };
+    let (old, new) = (reqs(before), reqs(after));
+    for (name, (file, line, text)) in &new {
+        match old.get(name) {
+            None => items.push(Item {
+                change: Change::Added,
+                kind: "requirement",
+                file: file.clone(),
+                line: *line,
+                name: name.clone(),
+                before: String::new(),
+                after: text.clone(),
+            }),
+            Some((_, _, was)) if was != text => items.push(Item {
+                change: Change::Changed,
+                kind: "requirement",
+                file: file.clone(),
+                line: *line,
+                name: name.clone(),
+                before: was.clone(),
+                after: text.clone(),
+            }),
+            _ => {}
+        }
+    }
+    for (name, (file, line, text)) in &old {
+        if !new.contains_key(name) {
+            items.push(Item {
+                change: Change::Removed,
+                kind: "requirement",
+                file: file.clone(),
+                line: *line,
+                name: name.clone(),
+                before: text.clone(),
+                after: String::new(),
+            });
+        }
+    }
+
+    let laws = |files: &[(String, String)]| {
+        let mut m = BTreeMap::new();
+        for (file, text) in files.iter().filter(|(f, _)| is_laws_file(f)) {
+            for (name, law) in laws_in(file, text) {
+                m.insert((file.clone(), name), law);
+            }
+        }
+        m
+    };
+    let (old, new) = (laws(laws_before), laws(laws_after));
+    let show = |l: &Law| format!("[{}] {}", l.tags.join(", "), l.body);
+    for ((file, name), law) in &new {
+        let change = match old.get(&(file.clone(), name.clone())) {
+            None => Some((Change::Added, String::new())),
+            Some(was) if was.body != law.body || was.tags != law.tags => {
+                Some((Change::Changed, show(was)))
+            }
+            _ => None,
+        };
+        if let Some((change, before)) = change {
+            items.push(Item {
+                change,
+                kind: "law",
+                file: file.clone(),
+                line: law.line,
+                name: name.clone(),
+                before,
+                after: show(law),
+            });
+        }
+    }
+    for ((file, name), law) in &old {
+        if !new.contains_key(&(file.clone(), name.clone())) {
+            items.push(Item {
+                change: Change::Removed,
+                kind: "law",
+                file: file.clone(),
+                line: law.line,
+                name: name.clone(),
+                before: show(law),
+                after: String::new(),
+            });
+        }
+    }
+    items.sort_by(|a, b| (&a.file, a.line, &a.name).cmp(&(&b.file, b.line, &b.name)));
+    Diff {
+        base: base.to_string(),
+        items,
+    }
+}
+
+/// The diff of the working tree against where it left `base`.
+pub fn diff(root: &Path, base: &str) -> Result<Diff> {
+    let at = merge_base(root, base)?;
+    let before = specs_at(root, &at)?;
+    let after = spec::load_all(root)?;
+    let laws_before: Vec<(String, String)> = files_at(root, &at, "bend")?
+        .into_iter()
+        .filter(|(p, _)| is_laws_file(p))
+        .collect();
+    let laws_after = laws_now(root)?;
+    Ok(compare(base, &before, &after, &laws_before, &laws_after))
+}
+
+fn sign(c: Change) -> &'static str {
+    match c {
+        Change::Added => "+",
+        Change::Changed => "~",
+        Change::Removed => "-",
+    }
+}
+
+fn label(i: &Item) -> String {
+    if i.kind == "law" {
+        format!("law {}", i.name)
+    } else {
+        i.name.clone()
+    }
+}
+
+fn count(d: &Diff, kind: &str, change: Change) -> usize {
+    d.items
+        .iter()
+        .filter(|i| i.kind == kind && i.change == change)
+        .count()
+}
+
+fn totals(d: &Diff) -> String {
+    let part = |kind: &str, plural: &str| {
+        format!(
+            "{} added, {} changed, {} removed {plural}",
+            count(d, kind, Change::Added),
+            count(d, kind, Change::Changed),
+            count(d, kind, Change::Removed)
+        )
+    };
+    format!(
+        "{}; {}",
+        part("requirement", "requirements"),
+        part("law", "laws")
+    )
+}
+
+pub fn render(d: &Diff, allow_removals: bool) -> String {
+    let mut out = String::new();
+    let mut file = "";
+    for i in &d.items {
+        if i.file != file {
+            file = &i.file;
+            out.push_str(&format!("{file}\n"));
+        }
+        let text = match i.change {
+            Change::Removed => i.before.clone(),
+            Change::Changed => format!("{}\n      now: {}", i.before, i.after),
+            Change::Added => i.after.clone(),
+        };
+        out.push_str(&format!("  {} {}  {}\n", sign(i.change), label(i), text));
+    }
+    out.push_str(&format!("since {}: {}", d.base, totals(d)));
+    if d.weakened() {
+        out.push_str(if allow_removals {
+            "\nremovals allowed: a requirement or law was removed or a law restated"
+        } else {
+            "\nweakened: a requirement or law was removed or a law restated; review it, then allow it"
+        });
+    }
+    out
+}
+
+pub fn summary(d: &Diff) -> String {
+    let mut out = format!("### SpecOS: spec changes since `{}`\n\n", d.base);
+    if d.items.is_empty() {
+        out.push_str("No requirement or law changed.\n\n");
+        return out;
+    }
+    out.push_str(&format!(
+        "{}\n\n| | What | Where | Text |\n|---|---|---|---|\n",
+        totals(d)
+    ));
+    for i in &d.items {
+        let text = match i.change {
+            Change::Changed => format!("{} → {}", i.before, i.after),
+            Change::Removed => i.before.clone(),
+            Change::Added => i.after.clone(),
+        };
+        let warn = if i.weakens() { " ⚠️" } else { "" };
+        out.push_str(&format!(
+            "| {}{warn} | `{}` | {}:{} | {} |\n",
+            sign(i.change),
+            label(i),
+            i.file,
+            i.line,
+            text.replace('|', "\\|").replace('\n', " ")
+        ));
+    }
+    out.push('\n');
+    out
+}
+
+/// A GitHub annotation for each change that weakens the specs: an error, or a warning when
+/// removals are allowed.
+pub fn annotations(d: &Diff, allow_removals: bool) -> Vec<String> {
+    let level = if allow_removals { "warning" } else { "error" };
+    d.items
+        .iter()
+        .filter(|i| i.weakens())
+        .map(|i| {
+            let what = if i.change == Change::Removed {
+                "removed"
+            } else {
+                "restated"
+            };
+            format!(
+                "::{level} file={},line={},title={} {what}::{}",
+                i.file.replace(',', "%2C").replace(':', "%3A"),
+                i.line,
+                label(i).replace(',', "%2C").replace(':', "%3A"),
+                i.before.replace('%', "%25").replace('\n', "%0A")
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::parse;
+
+    fn laws(text: &str) -> Vec<(String, String)> {
+        vec![("bend/feed/LAWS.bend".to_string(), text.to_string())]
+    }
+
+    const LAWS: &str = "import ./model.bend as F\n\n# spec: feed.R1\nlaw zero:\n  for xs: List<Nat>\n  {F.limit(0n, xs) == []}\n\n# spec: feed.R1\nlaw cap:\n  {x}\n";
+
+    // spec: diff.R1
+    #[test]
+    fn requirements_added_changed_and_removed_are_listed() {
+        let before = [parse(
+            "feed",
+            "specs/feed.md",
+            "# Feed\n- R1: a\n- R2: b\n- R3: c\n",
+        )];
+        let after = [parse(
+            "feed",
+            "specs/feed.md",
+            "# Feed\n- R1: a\n- R2: b, newer\n- R4: d\n",
+        )];
+        let d = compare("main", &before, &after, &[], &[]);
+        let got: Vec<(Change, &str)> = d
+            .items
+            .iter()
+            .map(|i| (i.change, i.name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Change::Changed, "feed.R2"),
+                (Change::Removed, "feed.R3"),
+                (Change::Added, "feed.R4")
+            ]
+        );
+        assert!(d.weakened());
+        let text = render(&d, false);
+        assert!(text.contains("  - feed.R3  c\n"), "{text}");
+        assert!(
+            text.contains("  ~ feed.R2  b\n      now: b, newer\n"),
+            "{text}"
+        );
+        assert!(text.contains("since main: 1 added, 1 changed, 1 removed requirements; 0 added, 0 changed, 0 removed laws"), "{text}");
+        assert!(text.ends_with("review it, then allow it"), "{text}");
+
+        // Only additions and restated requirements: nothing weakened.
+        let d = compare(
+            "main",
+            &before[..],
+            &[parse(
+                "feed",
+                "specs/feed.md",
+                "# Feed\n- R1: a\n- R2: b\n- R3: c\n- R4: d\n",
+            )],
+            &[],
+            &[],
+        );
+        assert!(!d.weakened());
+    }
+
+    // spec: diff.R2
+    #[test]
+    fn a_law_removed_or_restated_weakens_and_spacing_does_not_count() {
+        let d = compare(
+            "main",
+            &[],
+            &[],
+            &laws(LAWS),
+            &laws(&LAWS.replace("  {F.limit(0n, xs) == []}", "    {F.limit(0n,  xs) == []}")),
+        );
+        assert!(d.items.is_empty(), "{:?}", d.items);
+
+        let restated = LAWS.replace("{x}", "{y}");
+        let d = compare("main", &[], &[], &laws(LAWS), &laws(&restated));
+        assert_eq!(d.items.len(), 1);
+        assert_eq!(
+            (d.items[0].change, d.items[0].name.as_str()),
+            (Change::Changed, "cap")
+        );
+        assert!(d.weakened());
+
+        let removed = "import ./model.bend as F\n\n# spec: feed.R1\nlaw zero:\n  for xs: List<Nat>\n  {F.limit(0n, xs) == []}\n";
+        let d = compare("main", &[], &[], &laws(LAWS), &laws(removed));
+        assert_eq!(
+            (d.items[0].change, d.items[0].name.as_str(), d.items[0].line),
+            (Change::Removed, "cap", 9)
+        );
+
+        // A law tagged with another requirement is restated too.
+        let retagged = LAWS.replacen("# spec: feed.R1\nlaw cap", "# spec: feed.R2\nlaw cap", 1);
+        let d = compare("main", &[], &[], &laws(LAWS), &laws(&retagged));
+        assert_eq!(d.items[0].before, "[feed.R1] law cap:\n{x}");
+        assert_eq!(d.items[0].after, "[feed.R2] law cap:\n{x}");
+    }
+
+    // spec: diff.R3
+    #[test]
+    fn weakening_is_an_error_unless_removals_are_allowed() {
+        let before = [parse("feed", "specs/feed.md", "# Feed\n- R1: a\n- R2: b\n")];
+        let after = [parse("feed", "specs/feed.md", "# Feed\n- R1: a\n")];
+        let d = compare("main", &before, &after, &[], &[]);
+        assert_eq!(
+            annotations(&d, false),
+            ["::error file=specs/feed.md,line=3,title=feed.R2 removed::b"]
+        );
+        assert_eq!(
+            annotations(&d, true),
+            ["::warning file=specs/feed.md,line=3,title=feed.R2 removed::b"]
+        );
+        let md = summary(&d);
+        assert!(
+            md.contains("| - ⚠️ | `feed.R2` | specs/feed.md:3 | b |"),
+            "{md}"
+        );
+    }
+
+    // spec: diff.R4
+    #[test]
+    fn diffs_the_working_tree_against_the_merge_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(
+                ok.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ok.stderr)
+            );
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.email", "t@t"]);
+        run(&["config", "user.name", "t"]);
+        std::fs::create_dir_all(root.join("specs")).unwrap();
+        std::fs::create_dir_all(root.join("bend/feed")).unwrap();
+        std::fs::write(root.join("specs/feed.md"), "# Feed\n- R1: a\n- R2: b\n").unwrap();
+        std::fs::write(root.join("bend/feed/LAWS.bend"), LAWS).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "base"]);
+        run(&["switch", "-qc", "work"]);
+        // Uncommitted changes count: R2 removed, a new law in a new file.
+        std::fs::write(root.join("specs/feed.md"), "# Feed\n- R1: a\n").unwrap();
+        std::fs::create_dir_all(root.join("bend/posts")).unwrap();
+        std::fs::write(
+            root.join("bend/posts/LAWS.bend"),
+            "# spec: posts.R1\nlaw trims:\n  {x}\n",
+        )
+        .unwrap();
+        let d = diff(root, "main").unwrap();
+        let got: Vec<(Change, &str)> = d
+            .items
+            .iter()
+            .map(|i| (i.change, i.name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [(Change::Added, "trims"), (Change::Removed, "feed.R2")]
+        );
+    }
+}

@@ -1,5 +1,6 @@
 mod bend;
 mod check;
+mod diff;
 mod hook;
 mod lint;
 mod mcp;
@@ -33,6 +34,11 @@ Usage:
       --annotate                    Also print GitHub annotations on what needs work
   specos lint [<spec>...] [--json] Requirements a test cannot prove as written; exit 1 on any
       --annotate                    Also print them as GitHub warnings
+  specos diff [--base <ref>] [--json] Requirements and laws added, changed or removed since
+                                    <ref> (default main); exit 1 when one was removed or a
+                                    law restated
+      --allow-removals              Report those, but exit 0 (after review)
+      --summary <file>, --annotate  As for check
   specos hook                       Claude Code hooks (SessionStart, Stop), JSON on stdin
   specos mcp                        MCP server on stdio: spec_read, spec_status
   specos update [--check]           Install the latest release when it is newer
@@ -130,6 +136,8 @@ impl Outputs {
 fn run() -> Result<ExitCode> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let outputs = Outputs::take(&mut args)?;
+    let base = take_value(&mut args, "--base")?;
+    let allow_removals = take_flag(&mut args, "--allow-removals");
     let json = args.iter().any(|a| a == "--json");
     let rest: Vec<&str> = args
         .iter()
@@ -171,6 +179,32 @@ fn run() -> Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&out)?);
             } else {
                 println!("{}", mcp::describe(&root, spec, &all_tags));
+            }
+        }
+        ["diff"] => {
+            let base = base.as_deref().unwrap_or("main");
+            let d = diff::diff(&root()?, base)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&d)?);
+            } else {
+                println!("{}", diff::render(&d, allow_removals));
+            }
+            if let Some(path) = &outputs.summary {
+                use std::io::Write as _;
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut f| f.write_all(diff::summary(&d).as_bytes()))
+                    .with_context(|| format!("writing {path}"))?;
+            }
+            if outputs.annotate {
+                for line in diff::annotations(&d, allow_removals) {
+                    println!("{line}");
+                }
+            }
+            if d.weakened() && !allow_removals {
+                return Ok(ExitCode::from(1));
             }
         }
         ["lint", names @ ..] => {

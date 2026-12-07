@@ -1,6 +1,7 @@
 # SpecOS checks its own specs with its own action: every requirement in specs/ must have a
 # passing test, or the run fails. The action comes from this checkout (uses: ./), so a change
-# to action.yml is tried here before anyone else uses it; specos itself is the latest release.
+# to action.yml is tried here before anyone else uses it, with the specos built from this commit.
+# On main, the release workflow starts only after this one passed.
 name: specos
 
 on:
@@ -25,4 +26,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Every test, tagged or not, and the specos under test. specos check below reuses this build.
+      - run: |
+          cargo test --locked
+          cargo build --locked --bin specos
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+        env:
+          CARGO_INCREMENTAL: "0"
       - uses: ./
+        env:
+          CARGO_INCREMENTAL: "0"
+        with:
+          specos-version: installed
+          lint: fail

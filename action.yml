@@ -9,14 +9,29 @@ inputs:
     description: Specs to check, separated by spaces (such as "posts feed"). Empty checks them all.
     default: ""
   specos-version:
-    description: The SpecOS release to use, such as v0.1.1. Empty uses the tag this action was pinned to, or the latest release.
+    description: The SpecOS release to use, such as v0.1.3. Empty uses the tag this action was pinned to, or the latest release; installed uses the specos already on the PATH.
     default: ""
   codeos-version:
-    description: The CodeOS release that runs the tests, such as v0.4.42. Empty uses the latest.
+    description: The CodeOS release that runs the tests. Empty uses the one this SpecOS was tested with (codeos.version), so a rerun gives the same answer.
     default: ""
   bend:
     description: Install Bend to check the laws in bend/. auto installs it when a LAWS.bend exists under bend/; true or false force it.
     default: auto
+  lint:
+    description: Run specos lint first. warn shows findings as warnings, fail fails the job on any, off skips it.
+    default: warn
+  diff:
+    description: On a pull request, list the requirements and laws it adds, changes or removes, and fail when one is removed or a law restated. true or false.
+    default: "true"
+  allow-removals:
+    description: Let a pull request remove a requirement or law, or restate a law, after review; the diff still shows it. Such as the result of checking for a label.
+    default: "false"
+  strict:
+    description: On a pull request, also rerun each new requirement with the changed code as it was at the base, and warn when its tests still pass. true or false.
+    default: "false"
+  report:
+    description: Upload the traceability page and the JSON report as the workflow artifact specos-report. true or false.
+    default: "true"
   working-directory:
     description: The project root, where specs/ lives.
     default: .
@@ -60,10 +75,12 @@ runs:
         }
         specos="$SPECOS_VERSION"
         if [ -z "$specos" ] && [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then specos="$ACTION_REF"; fi
-        fetch specos specos "$specos"
-        fetch codeos codeos "$CODEOS_VERSION"
+        codeos="$CODEOS_VERSION"
+        if [ -z "$codeos" ]; then codeos="$(tr -d '[:space:]' < "$GITHUB_ACTION_PATH/codeos.version")"; fi
+        if [ "$specos" != installed ]; then fetch specos specos "$specos"; fi
+        fetch codeos codeos "$codeos"
         echo "$bin" >> "$GITHUB_PATH"
-        "$bin/specos" --version
+        PATH="$bin:$PATH" specos --version
         "$bin/codeos" --version
 
     - name: Install Bend
@@ -86,13 +103,65 @@ runs:
           echo "no LAWS.bend under bend/: Bend skipped"
         fi
 
+    # A pull request's checkout is the merge commit, one deep: its first parent is the base.
+    - name: Fetch the pull request's base
+      if: github.event_name == 'pull_request' && (inputs.diff == 'true' || inputs.strict == 'true')
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          git fetch --quiet --no-tags --deepen=1 origin
+        fi
+
+    - name: specos lint
+      if: inputs.lint != 'off'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SPECS: ${{ inputs.specs }}
+        LINT: ${{ inputs.lint }}
+      run: |
+        # shellcheck disable=SC2086
+        if specos lint $SPECS --annotate; then exit 0; fi
+        [ "$LINT" = fail ] && exit 1
+        echo "lint findings are warnings (lint: warn)"
+
+    - name: specos diff
+      if: github.event_name == 'pull_request' && inputs.diff == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        ALLOW: ${{ inputs.allow-removals }}
+      run: |
+        set -euo pipefail
+        allow=()
+        if [ "$ALLOW" = true ]; then allow=(--allow-removals); fi
+        specos diff --base "$BASE" --summary "$GITHUB_STEP_SUMMARY" --annotate ${allow[@]+"${allow[@]}"}
+
     - name: specos check
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         SPECS: ${{ inputs.specs }}
+        STRICT: ${{ inputs.strict == 'true' && github.event_name == 'pull_request' }}
+        BASE: ${{ github.event.pull_request.base.sha }}
         BEND_NO_TELEMETRY: "1"
       run: |
         set -euo pipefail
+        out="$RUNNER_TEMP/specos-report"
+        mkdir -p "$out"
+        strict=()
+        if [ "$STRICT" = true ]; then strict=(--strict --base "$BASE"); fi
         # shellcheck disable=SC2086
-        specos check $SPECS
+        specos check $SPECS --summary "$GITHUB_STEP_SUMMARY" --annotate \
+          --html "$out/index.html" --json-out "$out/report.json" ${strict[@]+"${strict[@]}"}
+
+    - name: Upload the report
+      if: always() && inputs.report == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: specos-report
+        path: ${{ runner.temp }}/specos-report
+        if-no-files-found: ignore
+        retention-days: 30

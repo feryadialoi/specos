@@ -12,14 +12,14 @@ and checks it with tests before the agent may stop.
 ## Flow
 
 ```
-  you write                agent works               SpecOS checks
-┌──────────────┐        ┌───────────────┐        ┌────────────────────┐
-│ specs/x.md   │ ─────▶ │ code + tests  │ ─────▶ │ Stop hook          │
-│ - R1: ...    │        │ // spec: x.R1 │        │  touched specs?    │
-│ - R2: ...    │        └───────────────┘        │  run linked tests  │
-└──────────────┘                ▲                │  all ✓ → stop      │
-                                │   report       │  else → block      │
-                                └────────────────┴────────────────────┘
+  you write                agent works                  SpecOS checks
+┌──────────────┐        ┌──────────────────┐        ┌────────────────────┐
+│ specs/x.md   │ ─────▶ │ code + tests     │ ─────▶ │ Stop hook          │
+│ - R-001: ... │        │ // spec: x.R-001 │        │  touched specs?    │
+│ - R-002: ... │        └──────────────────┘        │  run linked tests  │
+└──────────────┘                ▲                   │  all ✓ → stop      │
+                                │   report          │  else → block      │
+                                └───────────────────┴────────────────────┘
 ```
 
 ## Modules

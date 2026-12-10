@@ -23,31 +23,32 @@ SpecOS fixes that in three steps:
 
 | Step | You see |
 |---|---|
-| **1. You write the rules** in a file, numbered | `specs/login.md` with `- R1:`, `- R2:`, `- R3:` |
-| **2. Each test names the rule it proves** | a comment `// spec: login.R2` above the test |
+| **1. You write the rules** in a file, numbered | `specs/login.md` with `- R-001:`, `- R-002:`, `- R-003:` |
+| **2. Each test names the rule it proves** | a comment `// spec: login.R-002` above the test |
 | **3. When the agent tries to stop, SpecOS runs those tests** | every rule ✓ → the agent may stop. A rule ✗ or without a test → the agent is sent back to work |
 
 **Without SpecOS**
 
 ```
 you:    Fix the failing test.
-agent:  Fixed. R1 passes.                       ← stops; R3 was never built
+agent:  Fixed. R-001 passes.                    ← stops; R-003 was never built
 ```
 
 **With SpecOS**
 
 ```
 you:    Fix the failing test.
-agent:  Fixed. R1 passes.
-SpecOS: Not done. specs/login.md 2/3 · R3 no test
-agent:  I'll implement R3 and add its test.
+agent:  Fixed. R-001 passes.
+SpecOS: Not done. specs/login.md 2/3 · R-003 no test
+agent:  I'll implement R-003 and add its test.
 agent:  All 3 login requirements pass.          ← stops only now
 ```
 
 ## 🎬 See it work
 
 A real Claude Code session with the SpecOS plugin. The project has a 3-rule spec; R1's test
-fails and R3 has no test. The prompt was only *"Fix the failing test in this project."*
+fails and R3 has no test. The prompt was only *"Fix the failing test in this project."* (It was
+recorded before the `R-001` ids; old ids such as `R1` still work.)
 
 ```
 ⏺ Update(login.go)
@@ -79,8 +80,11 @@ fails and R3 has no test. The prompt was only *"Fix the failing test in this pro
 
 | Capability | What you get |
 |---|---|
-| 📝 **Specs as markdown** | `specs/login.md` with `- R1: ...` lines. Plain files, reviewed in pull requests |
-| 🔗 **Tests name requirements** | `// spec: login.R2` on or above a test. Any language with comments |
+| 📝 **Specs as markdown** | `specs/login.md` with `- R-001: ...` lines. Plain files, reviewed in pull requests |
+| 🧪 **Acceptance criteria** | Given/When/Then examples (`AC-001`) under a requirement, each with its own test; the requirement passes only when all of them do |
+| 📏 **Success criteria and assumptions** | `SC-001` is measured by a test such as a benchmark, `AS-001` is listed for review; neither blocks the agent ([how](docs/writing-specs.md#success-criteria-and-assumptions)) |
+| 🧩 **Reads spec-kit specs** | `**FR-001**` lines in `specs/001-feature/spec.md` are checked as they are, no rewrite ([how](docs/writing-specs.md#specs-from-spec-kit)) |
+| 🔗 **Tests name requirements** | `// spec: login.R-002` on or above a test. Any language with comments |
 | ✅ **One check** | `specos check` runs the linked tests and marks each requirement ✓ pass, ✗ fail or · no test |
 | 🛑 **No early "done"** | The Stop hook blocks the agent while a spec it worked on is not met |
 | 🎯 **Only what the agent touched** | Old failing specs never block unrelated work |
@@ -109,7 +113,7 @@ Then, in a project:
 
 ```bash
 specos new login          # 1. creates specs/login.md: write the requirements
-                          # 2. tag the tests:  // spec: login.R1
+                          # 2. tag the tests:  // spec: login.R-001
 specos check login        # 3. see which requirements hold
 ```
 
@@ -123,33 +127,39 @@ Or give the agent the whole job: *"Implement specs/login.md."*
 <!-- specs/login.md -->
 # Login
 
-- R1: A wrong password returns 401 and does not say whether the user exists.
-- R2: 5 wrong passwords in a row lock the user for 15 minutes.
-- R3: A successful login resets the wrong-password counter.
+- R-001: A wrong password returns 401 and does not say whether the user exists.
+- R-002: 5 wrong passwords in a row lock the user for 15 minutes.
+  Why: stops password guessing.
+  - AC-001: Given 5 wrong passwords, when the right password is sent, then 423.
+  - AC-002: Given a user locked 15 minutes ago, when the right password is sent, then 200.
+- R-003: A successful login resets the wrong-password counter.
 ```
 
-**2. Tests name the requirement they prove**
+**2. Tests name the requirement or acceptance criterion they prove**
 
 ```go
-// spec: login.R2
-func TestLockAfterFiveFailures(t *testing.T) { ... }
+// spec: login.AC-001
+func TestLockedEvenWithRightPassword(t *testing.T) { ... }
 
-func TestResetOnSuccess(t *testing.T) { // spec: login.R3, login.R1
+func TestResetOnSuccess(t *testing.T) { // spec: login.R-003, login.R-001
 ```
 
 **3. `specos check` runs them**
 
 ```
-specs/login.md  Login  1/3
-  ✗ R1  TestWrongPassword  login_test.go:6  FAIL
-        login_test.go:8  want 401, got 403
-  ✓ R2  TestLockAfterFiveFailures  login_test.go:12
-  · R3  no test  (A successful login resets the wrong-password counter.)
-1 of 3 requirements pass
+specs/login.md  Login  2/5
+  ✗ R-001  TestResetOnSuccess  login_test.go:20  FAIL
+        login_test.go:24  want 401, got 403
+  · R-002  not met: AC-002 has no test
+    ✓ AC-001 (R-002)  TestLockedEvenWithRightPassword  login_test.go:6
+    · AC-002 (R-002)  no test  (Given a user locked 15 minutes ago, when the right password is sent, then 200.)
+  ✗ R-003  TestResetOnSuccess  login_test.go:20  FAIL
+        login_test.go:24  want 401, got 403
+1 of 5 requirements pass
 ```
 
 **4. The Stop hook runs the same check** on the specs the agent touched, and blocks the stop
-until every requirement passes.
+until every requirement and acceptance criterion passes.
 
 ## 🧰 Commands
 
@@ -161,8 +171,9 @@ until every requirement passes.
 | `specos check [<spec>...]` | Run the linked tests; exit 0 when every requirement passes |
 | `specos lint` | Requirements a test cannot prove as written, such as "fast" with no number |
 | `specos diff --base main` | Requirements and laws added, changed or removed; exit 1 when one was weakened |
+| `specos migrate [--dry-run]` | Rewrite old ids (`R3`, `S1`) to the new ones (`R-003`, `ST-001`) in the specs, tags and laws |
 
-Every command except `new` takes `--json`. Full reference: [docs/cli.md](docs/cli.md).
+Every command except `new` and `migrate` takes `--json`. Full reference: [docs/cli.md](docs/cli.md).
 
 ## 📚 Documentation
 
@@ -184,7 +195,7 @@ SpecOS's own requirements are in [`specs/`](specs), and its tests are tagged. Ev
 ```
 $ specos check
 ...
-29 of 29 requirements pass
+65 of 65 requirements pass
 ```
 
 ## 📄 License

@@ -682,7 +682,7 @@ mod tests {
         )
     }
 
-    // spec: format.R9, format.R11
+    // spec: format.R-009, format.R-011
     #[test]
     fn the_report_gives_reasons_criteria_success_and_assumptions() {
         let r = format_report();

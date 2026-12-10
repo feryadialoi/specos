@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(text, "login  Login  2 requirements  (specs/login.md)");
     }
 
-    // spec: format.R9, format.R11
+    // spec: format.R-009, format.R-011
     #[test]
     fn show_gives_each_reason_criterion_and_assumption() {
         let dir = tempfile::tempdir().unwrap();

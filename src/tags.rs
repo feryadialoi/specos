@@ -223,7 +223,7 @@ mod tests {
         assert!(scan_text("a.rs", text).is_empty());
     }
 
-    // spec: format.R4
+    // spec: format.R-004
     #[test]
     fn a_tag_names_new_ids_like_old_ones() {
         let tags = scan_text(

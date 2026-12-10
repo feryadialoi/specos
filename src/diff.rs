@@ -572,7 +572,7 @@ mod tests {
         );
     }
 
-    // spec: format.R12
+    // spec: format.R-012
     #[test]
     fn success_criteria_and_assumptions_changed_are_warnings() {
         let before = [parse(

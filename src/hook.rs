@@ -297,7 +297,7 @@ mod tests {
         assert!(ctx.contains("- other (Other): 1 requirements"), "{ctx}");
     }
 
-    // spec: format.R18
+    // spec: format.R-018
     #[test]
     fn session_start_describes_the_new_ids_and_what_does_not_block() {
         let ctx = session_start(&[], &BTreeSet::new());

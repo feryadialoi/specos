@@ -146,7 +146,7 @@ mod tests {
     use super::*;
     use crate::spec;
 
-    // spec: format.R16
+    // spec: format.R-016
     #[test]
     fn migrate_rewrites_old_ids_in_the_spec_tags_and_laws() {
         assert_eq!(new_id("R3").as_deref(), Some("R-003"));

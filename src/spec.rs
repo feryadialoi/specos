@@ -598,7 +598,7 @@ mod tests {
         assert_eq!(dup.problems, vec!["specs/x.md:3: S1 is used twice"]);
     }
 
-    // spec: format.R1
+    // spec: format.R-001
     #[test]
     fn an_id_is_a_kind_a_hyphen_and_three_or_more_digits() {
         let kinds: Vec<_> = [
@@ -627,7 +627,7 @@ mod tests {
         }
     }
 
-    // spec: format.R2
+    // spec: format.R-002
     #[test]
     fn new_ids_are_read_where_the_old_ones_were() {
         let text = "# Posts\n\
@@ -670,7 +670,7 @@ mod tests {
         assert!(spec.problems.is_empty(), "{:?}", spec.problems);
     }
 
-    // spec: format.R3
+    // spec: format.R-003
     #[test]
     fn old_and_new_ids_live_side_by_side() {
         let spec = parse(
@@ -683,7 +683,7 @@ mod tests {
         assert!(spec.problems.is_empty(), "{:?}", spec.problems);
     }
 
-    // spec: format.R5
+    // spec: format.R-005
     #[test]
     fn an_acceptance_criterion_belongs_to_the_requirement_above_it() {
         let text = "# Login\n\
@@ -721,7 +721,7 @@ mod tests {
         );
     }
 
-    // spec: format.R9
+    // spec: format.R-009
     #[test]
     fn a_why_line_is_the_reason_not_the_text() {
         let spec = parse(
@@ -735,7 +735,7 @@ mod tests {
         assert_eq!(spec.requirements[1].parent.as_deref(), Some("R-001"));
     }
 
-    // spec: format.R13
+    // spec: format.R-013
     #[test]
     fn spec_kit_bold_lines_are_requirements_and_success_criteria() {
         let text = "# Feature Specification: Login\n\
@@ -770,7 +770,7 @@ mod tests {
         assert_eq!(spec.success[0].text, "Users sign in in under 2 seconds");
     }
 
-    // spec: format.R14
+    // spec: format.R-014
     #[test]
     fn a_spec_kit_spec_is_named_after_its_folder() {
         let dir = tempfile::tempdir().unwrap();

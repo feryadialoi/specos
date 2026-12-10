@@ -355,7 +355,7 @@ fn template(title: &str) -> String {
 mod tests {
     use super::*;
 
-    // spec: format.R17
+    // spec: format.R-017
     #[test]
     fn a_new_spec_has_criteria_success_criteria_and_assumptions() {
         let text = template("Login");

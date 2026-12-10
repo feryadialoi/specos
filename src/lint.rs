@@ -238,7 +238,7 @@ mod tests {
         );
     }
 
-    // spec: format.R15
+    // spec: format.R-015
     #[test]
     fn needs_clarification_is_a_finding() {
         assert_eq!(

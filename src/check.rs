@@ -1209,7 +1209,7 @@ pub mod tests {
 
     const FORMAT_SRC: &str = "// spec: login.AC-001\nfn locked() {}\n// spec: login.R-002\nfn signs_in() {}\n// spec: login.AC-003\nfn right_password() {}\n// spec: login.SC-001\nfn bench_sign_in() {}\n";
 
-    // spec: format.R6
+    // spec: format.R-006
     #[test]
     fn an_acceptance_criterion_is_checked_like_a_requirement() {
         let (dir, specs, tags) = format_project(FORMAT_SRC);
@@ -1235,7 +1235,7 @@ pub mod tests {
         assert_eq!(report.total, 5);
     }
 
-    // spec: format.R7
+    // spec: format.R-007
     #[test]
     fn a_requirement_passes_only_when_each_of_its_criteria_does() {
         let (dir, specs, tags) = format_project(FORMAT_SRC);
@@ -1273,7 +1273,7 @@ pub mod tests {
         );
     }
 
-    // spec: format.R8
+    // spec: format.R-008
     #[test]
     fn a_criterion_is_shown_under_its_requirement_with_both_ids() {
         let (dir, specs, tags) = format_project(FORMAT_SRC);
@@ -1290,7 +1290,7 @@ pub mod tests {
         assert!(r1 < ac1 && ac1 < ac2 && ac2 < r2, "{text}");
     }
 
-    // spec: format.R10
+    // spec: format.R-010
     #[test]
     fn a_success_criterion_is_measured_and_never_blocks() {
         let src = format!("{FORMAT_SRC}// spec: login.AC-002\nfn four_wrong() {{}}\n");
@@ -1331,7 +1331,7 @@ pub mod tests {
         assert_eq!(report.specs[0].success[0].measure, Measure::Measured);
     }
 
-    // spec: format.R11
+    // spec: format.R-011
     #[test]
     fn a_tag_naming_an_assumption_is_a_problem() {
         let src = format!("{FORMAT_SRC}// spec: login.AS-001\nfn reuses_table() {{}}\n");

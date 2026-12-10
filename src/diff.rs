@@ -216,6 +216,19 @@ pub fn compare(
         m
     };
     let (old, new) = (reqs(before), reqs(after));
+    // `specos migrate` renames feed.R2 to feed.R-002: where the old id is gone and its new id
+    // took its place, they are one item, compared under the new id.
+    let renames: BTreeMap<String, String> = old
+        .keys()
+        .filter(|name| !new.contains_key(*name))
+        .filter_map(|name| {
+            let (spec, id) = name.rsplit_once('.')?;
+            let to = format!("{spec}.{}", crate::migrate::new_id(id)?);
+            (new.contains_key(&to) && !old.contains_key(&to)).then(|| (name.clone(), to))
+        })
+        .collect();
+    let rename = |name: &String| renames.get(name).unwrap_or(name).clone();
+    let old: BTreeMap<_, _> = old.into_iter().map(|(k, v)| (rename(&k), v)).collect();
     for (name, (kind, file, line, text)) in &new {
         match old.get(name) {
             None => items.push(Item {
@@ -262,7 +275,12 @@ pub fn compare(
         }
         m
     };
-    let (old, new) = (laws(laws_before), laws(laws_after));
+    let (mut old, new) = (laws(laws_before), laws(laws_after));
+    for law in old.values_mut() {
+        law.tags = law.tags.iter().map(rename).collect();
+        law.tags.sort();
+        law.tags.dedup();
+    }
     let show = |l: &Law| format!("[{}] {}", l.tags.join(", "), l.body);
     for ((file, name), law) in &new {
         let change = match old.get(&(file.clone(), name.clone())) {
@@ -513,6 +531,46 @@ mod tests {
             &[],
             &[],
         );
+        assert!(!d.weakened());
+    }
+
+    // spec: format.R-016
+    #[test]
+    fn ids_moved_by_migrate_are_the_same_items() {
+        let before = [parse(
+            "feed",
+            "specs/feed.md",
+            "# Feed\n- R1: a\n- R2: b\n- R3: c\n",
+        )];
+        // R1 moved as it was, R2 moved and reworded, R3 removed.
+        let after = [parse(
+            "feed",
+            "specs/feed.md",
+            "# Feed\n- R-001: a\n- R-002: b, newer\n",
+        )];
+        let migrated = LAWS.replace("feed.R1", "feed.R-001");
+        let d = compare("main", &before, &after, &laws(LAWS), &laws(&migrated));
+        let got: Vec<(Change, &str)> = d
+            .items
+            .iter()
+            .map(|i| (i.change, i.name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Change::Changed, "feed.R-002"),
+                (Change::Removed, "feed.R3")
+            ]
+        );
+
+        // A migrate alone changes nothing.
+        let after = [parse(
+            "feed",
+            "specs/feed.md",
+            "# Feed\n- R-001: a\n- R-002: b\n- R-003: c\n",
+        )];
+        let d = compare("main", &before, &after, &laws(LAWS), &laws(&migrated));
+        assert!(d.items.is_empty(), "{:?}", d.items);
         assert!(!d.weakened());
     }
 

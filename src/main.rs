@@ -4,6 +4,7 @@ mod diff;
 mod hook;
 mod lint;
 mod mcp;
+mod migrate;
 mod report;
 mod session;
 mod snapshot;
@@ -43,17 +44,27 @@ Usage:
                                     law restated
       --allow-removals              Report those, but exit 0 (after review)
       --summary <file>, --annotate  As for check
+  specos migrate [<spec>...] [--dry-run]
+                                    Rewrite old ids (R3, S1, F1, I1, A1) to new ones
+                                    (R-003, ST-001, FL-001, IN-001, API-001) in the specs,
+                                    their tags and LAWS.bend
   specos hook                       Claude Code hooks (SessionStart, Stop), JSON on stdin
   specos mcp                        MCP server on stdio: spec_read, spec_status
   specos update [--check]           Install the latest release when it is newer
 
-A spec is a markdown file under specs/ with numbered requirements:
-  - R1: A wrong password returns 401.
+A spec is a markdown file under specs/ with numbered requirements, each with
+acceptance criteria indented under it when it has examples:
+  - R-001: 5 wrong passwords in a row lock the user.
+    Why: stops password guessing.
+    - AC-001: Given 5 wrong passwords, when the right one is sent, then 423.
 Diagrams and the API in a spec are requirements too, marked with an id:
-  ```mermaid  %% S1 above a state transition, %% F1: name for a sequence flow,
-              %% I1 above a C4 Rel(...) to another system
-  ```openapi  # A1 after an operation or a response (YAML)
-A test proves a requirement when a comment such as `spec: login.R1` names it,
+  ```mermaid  %% ST-001 above a state transition, %% FL-001: name for a sequence
+              flow, %% IN-001 above a C4 Rel(...) to another system
+  ```openapi  # API-001 after an operation or a response (YAML)
+Success criteria (- SC-001: ...) are measured and never block; assumptions
+(- AS-001: ...) are listed and never tested. Old ids (R1, S1, F1, I1, A1) and
+spec-kit's **FR-001** still work.
+A test proves an id when a comment such as `spec: login.R-001` names it,
 on the test's line or right above it.
 Tests run through `codeos test <file>:<line>` (CodeOS).
 
@@ -146,6 +157,7 @@ fn run() -> Result<ExitCode> {
     let base = take_value(&mut args, "--base")?;
     let allow_removals = take_flag(&mut args, "--allow-removals");
     let strict = take_flag(&mut args, "--strict");
+    let dry_run = take_flag(&mut args, "--dry-run");
     let json = args.iter().any(|a| a == "--json");
     let rest: Vec<&str> = args
         .iter()
@@ -214,6 +226,16 @@ fn run() -> Result<ExitCode> {
             if d.weakened() && !allow_removals {
                 return Ok(ExitCode::from(1));
             }
+        }
+        ["migrate", names @ ..] => {
+            let root = root()?;
+            let specs = spec::load_all(&root)?;
+            let chosen = choose(&specs, names)?;
+            let rewrites = migrate::plan(&chosen, &tags::scan(&root))?;
+            if !dry_run {
+                migrate::apply(&root, &rewrites)?;
+            }
+            println!("{}", migrate::render(&rewrites, dry_run));
         }
         ["lint", names @ ..] => {
             let specs = spec::load_all(&root()?)?;
@@ -305,23 +327,61 @@ fn new_spec(name: &str) -> Result<()> {
     if let Some(first) = title_case.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
-    std::fs::write(
-        &path,
-        format!(
-            "# {title_case}\n\n\
-             What this feature is for, in a sentence or two.\n\n\
-             ## Requirements\n\n\
-             - R1: \n\
-             - R2: \n"
-        ),
-    )?;
+    std::fs::write(&path, template(&title_case))?;
     println!("{}", path.display());
     Ok(())
+}
+
+/// A new spec: requirements with their acceptance criteria, success criteria and assumptions.
+fn template(title: &str) -> String {
+    format!(
+        "# {title}\n\n\
+         What this feature is for, in a sentence or two.\n\n\
+         ## Requirements\n\n\
+         - R-001: \n\
+         \x20 Why: \n\
+         \x20 - AC-001: Given ..., when ..., then ...\n\
+         - R-002: \n\n\
+         ## Success criteria\n\n\
+         Measured by a tagged test such as a benchmark; never blocks.\n\n\
+         - SC-001: \n\n\
+         ## Assumptions\n\n\
+         Taken as true; never tested.\n\n\
+         - AS-001: \n"
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: format.R17
+    #[test]
+    fn a_new_spec_has_criteria_success_criteria_and_assumptions() {
+        let text = template("Login");
+        let spec = spec::parse("login", "specs/login.md", &text);
+        assert_eq!(spec.title, "Login");
+        let ids: Vec<(&str, Option<&str>)> = spec
+            .requirements
+            .iter()
+            .map(|r| (r.id.as_str(), r.parent.as_deref()))
+            .collect();
+        assert_eq!(
+            ids,
+            [("R-001", None), ("AC-001", Some("R-001")), ("R-002", None)]
+        );
+        assert_eq!(spec.success[0].id, "SC-001");
+        assert_eq!(spec.assumptions[0].id, "AS-001");
+        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
+        for section in [
+            "## Requirements",
+            "## Success criteria",
+            "## Assumptions",
+            "Why:",
+        ] {
+            assert!(text.contains(section), "{section}");
+        }
+    }
 
     // spec: report.R4
     #[test]

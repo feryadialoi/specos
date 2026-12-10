@@ -66,13 +66,19 @@ fn session_start(specs: &[Spec], law_dirs: &BTreeSet<String>) -> String {
         .collect();
     let mut text = format!(
         "This project has SpecOS specs in specs/:\n{}\n\n\
-         A spec lists numbered requirements (`- R1: ...`); ids in its diagrams are requirements \
-         too: `%% S1` a state transition, `%% F1` a flow, `%% I1` an integration in ```mermaid \
-         blocks, and `# A1` an API operation or response in ```openapi blocks. A test proves a requirement when a \
-         comment `spec: <spec>.<id>` (such as `// spec: login.R2`) sits on or right above it. \
+         A spec lists numbered requirements (`- R-001: ...`, or the older `- R1: ...`). An \
+         acceptance criterion `- AC-001: Given ..., when ..., then ...` indented under a \
+         requirement is an example it must meet: the requirement passes only when each of its \
+         acceptance criteria passes. Ids in diagrams are requirements too: `%% ST-001` a state \
+         transition, `%% FL-001` a flow, `%% IN-001` an integration in ```mermaid blocks, and \
+         `# API-001` an API operation or response in ```openapi blocks (older specs use `S1`, \
+         `F1`, `I1`, `A1`). A success criterion `- SC-001: ...` is measured by a tagged test \
+         such as a benchmark, and an assumption `- AS-001: ...` is never tested: only these two \
+         do not block you. A test proves an id when a comment `spec: <spec>.<id>` (such as \
+         `// spec: login.R-002` or `// spec: login.AC-001`) sits on or right above it. \
          Run `specos check <spec>` (or the spec_status tool) to see which requirements pass. \
          When you read or change a spec, or change a file with its tags, you cannot finish \
-         until each of its requirements has a passing test.",
+         until each of its requirements and acceptance criteria has a passing test.",
         list.join("\n")
     );
     if !law_dirs.is_empty() {
@@ -289,6 +295,26 @@ mod tests {
             .unwrap();
         assert!(ctx.contains("- login (Login): 2 requirements"), "{ctx}");
         assert!(ctx.contains("- other (Other): 1 requirements"), "{ctx}");
+    }
+
+    // spec: format.R18
+    #[test]
+    fn session_start_describes_the_new_ids_and_what_does_not_block() {
+        let ctx = session_start(&[], &BTreeSet::new());
+        for words in [
+            "`- R-001: ...`",
+            "`- AC-001: Given ..., when ..., then ...`",
+            "passes only when each of its acceptance criteria passes",
+            "`%% ST-001`",
+            "`%% FL-001`",
+            "`%% IN-001`",
+            "`# API-001`",
+            "`- SC-001: ...`",
+            "`- AS-001: ...`",
+            "only these two do not block you",
+        ] {
+            assert!(ctx.contains(words), "{words} missing from: {ctx}");
+        }
     }
 
     // spec: hooks.R2

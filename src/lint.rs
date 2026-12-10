@@ -2,7 +2,7 @@
 //! ("fast", "secure"), a requirement with no text, an API operation marked without the response
 //! it must return, and the spec's own problems such as an id used twice.
 
-use crate::spec::Spec;
+use crate::spec::{Kind, Spec};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -103,10 +103,21 @@ pub fn lint(specs: &[Spec]) -> Vec<Finding> {
             requirement: id.to_string(),
             message,
         };
-        for r in &spec.requirements {
+        for r in spec.requirements.iter().chain(&spec.success) {
             if r.text.trim().is_empty() {
                 out.push(finding(&r.id, r.line, format!("{} has no text", r.id)));
                 continue;
+            }
+            // Quoted in backticks or double quotes, it is named, not used.
+            if unquoted(&r.text).contains("[NEEDS CLARIFICATION") {
+                out.push(finding(
+                    &r.id,
+                    r.line,
+                    format!(
+                        "{}: needs clarification; no test can prove it until a person answers",
+                        r.id
+                    ),
+                ));
             }
             for w in vague_words(&r.text) {
                 out.push(finding(
@@ -118,14 +129,14 @@ pub fn lint(specs: &[Spec]) -> Vec<Finding> {
                     ),
                 ));
             }
-            if r.id.starts_with('A')
+            if r.kind == Kind::Api
                 && let Some(op) = bare_operation(&r.text)
             {
                 let response = format!("{op} ->");
                 let answered = spec
                     .requirements
                     .iter()
-                    .any(|o| o.id.starts_with('A') && o.text.starts_with(&response));
+                    .any(|o| o.kind == Kind::Api && o.text.starts_with(&response));
                 if !answered {
                     out.push(finding(
                         &r.id,
@@ -224,6 +235,26 @@ mod tests {
             [
                 "6: A1: GET /a has no response marked; put `# A<n>` after the response it must return"
             ]
+        );
+    }
+
+    // spec: format.R15
+    #[test]
+    fn needs_clarification_is_a_finding() {
+        assert_eq!(
+            messages(
+                "# S\n- **FR-001**: System MUST unlock after [NEEDS CLARIFICATION: 15 min?]\n- SC-001: [NEEDS CLARIFICATION: target?]\n- R-001: ok\n"
+            ),
+            [
+                "2: FR-001: needs clarification; no test can prove it until a person answers",
+                "3: SC-001: needs clarification; no test can prove it until a person answers",
+            ]
+        );
+        // Named in backticks, it is not used.
+        assert!(messages("# S\n- R-001: lint reports `[NEEDS CLARIFICATION`\n").is_empty());
+        // AC- and AS- ids are not API ids.
+        assert!(
+            messages("# S\n- R-001: GET /a\n  - AC-001: GET /a\n- AS-001: GET /b\n").is_empty()
         );
     }
 

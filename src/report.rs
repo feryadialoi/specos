@@ -1,18 +1,29 @@
 //! The check's report in other shapes, all from one run: a Markdown summary (the GitHub job
 //! summary), GitHub annotations on the lines that need work, and a traceability page in HTML.
 
-use crate::check::{LinkedTest, Report, RequirementReport, Status};
+use crate::check::{CriterionReport, LinkedTest, Measure, Report, RequirementReport, Status};
+use crate::spec::Kind;
 use std::fmt::Write as _;
 
-/// What a requirement id marks: a written requirement, a state transition, a flow, an
-/// integration or an API operation.
+/// What an id marks: a written requirement, an acceptance criterion, a state transition, a
+/// flow, an integration, an API operation, a success criterion or an assumption.
 pub fn kind(id: &str) -> &'static str {
-    match id.chars().next() {
-        Some('S') => "state",
-        Some('F') => "flow",
-        Some('I') => "integration",
-        Some('A') => "API",
-        _ => "requirement",
+    Kind::of(id).map_or("requirement", Kind::word)
+}
+
+/// A requirement's text, with its reason after it when it has one.
+fn with_why(r: &RequirementReport) -> String {
+    match &r.why {
+        Some(why) => format!("{} (Why: {why})", r.text),
+        None => r.text.clone(),
+    }
+}
+
+fn criterion_mark(sc: &CriterionReport) -> &'static str {
+    match sc.measure {
+        Measure::Measured => "✓",
+        Measure::Failing => "✗",
+        Measure::NotMeasured => "·",
     }
 }
 
@@ -96,24 +107,27 @@ pub fn summary(report: &Report) -> String {
             .iter()
             .filter(|r| r.status != Status::Pass)
         {
-            let why = match r.status {
-                Status::Fail => r
-                    .tests
-                    .iter()
-                    .filter(|t| !t.run.passed && !t.run.skipped)
-                    .map(|t| format!("{} {}", proof(t), test_word(t)))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                _ if r.tests.iter().any(|t| t.run.skipped) => "its test was skipped".into(),
-                _ => "no test".into(),
-            };
+            let mut why: Vec<String> = r
+                .tests
+                .iter()
+                .filter(|t| !t.run.passed && !t.run.skipped)
+                .map(|t| format!("{} {}", proof(t), test_word(t)))
+                .collect();
+            why.extend(r.unmet.iter().cloned());
+            if why.is_empty() {
+                why.push(if r.tests.iter().any(|t| t.run.skipped) {
+                    "its test was skipped".into()
+                } else {
+                    "no test".into()
+                });
+            }
             work.push(format!(
                 "| {} | `{}.{}` | {} | {} |",
                 mark(r.status),
                 spec.id,
-                r.id,
+                r.label(),
                 cell(&r.text),
-                cell(&why)
+                cell(&why.join(", "))
             ));
         }
         for p in &spec.problems {
@@ -161,24 +175,56 @@ pub fn summary(report: &Report) -> String {
         );
         out.push_str("| | Id | Requirement | Proved by |\n|---|---|---|---|\n");
         for r in &spec.requirements {
-            let by = r
+            let mut by: Vec<String> = r
                 .tests
                 .iter()
                 .map(|t| format!("{} {}", proof(t), test_word(t)))
-                .collect::<Vec<_>>()
-                .join("<br>");
+                .collect();
+            if !r.unmet.is_empty() {
+                by.push(format!("not met: {}", r.unmet.join(", ")));
+            } else if by.is_empty() && r.status == Status::Pass {
+                by.push("its acceptance criteria".into());
+            }
             let _ = writeln!(
                 out,
                 "| {} | {} | {} | {} |",
                 mark(r.status),
-                r.id,
-                cell(&r.text),
+                r.label(),
+                cell(&with_why(r)),
                 if by.is_empty() {
                     "no test".into()
                 } else {
-                    cell(&by)
+                    cell(&by.join("<br>"))
                 }
             );
+        }
+        if !spec.success.is_empty() {
+            out.push_str("\nSuccess criteria (measured, never blocking):\n\n| | Id | Criterion | Measured by |\n|---|---|---|---|\n");
+            for sc in &spec.success {
+                let by: Vec<String> = sc
+                    .tests
+                    .iter()
+                    .map(|t| format!("{} {}", proof(t), test_word(t)))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} |",
+                    criterion_mark(sc),
+                    sc.id,
+                    cell(&sc.text),
+                    if by.is_empty() {
+                        sc.measure.word().to_string()
+                    } else {
+                        cell(&by.join("<br>"))
+                    }
+                );
+            }
+        }
+        if !spec.assumptions.is_empty() {
+            out.push_str("\nAssumptions (taken as true, not tested):\n\n");
+            for a in &spec.assumptions {
+                let _ = writeln!(out, "- {}: {}", a.id, a.text);
+            }
         }
         out.push_str("\n</details>\n\n");
     }
@@ -226,6 +272,10 @@ fn requirement_annotations(
     out: &mut Vec<String>,
 ) {
     let title = format!("{spec_id}.{}", r.id);
+    // A requirement standing on its acceptance criteria: they are annotated themselves.
+    if r.tests.is_empty() && (r.status == Status::Pass || !r.unmet.is_empty()) {
+        return;
+    }
     if r.tests.is_empty() {
         out.push(annotation(
             "error",
@@ -270,6 +320,23 @@ pub fn annotations(report: &Report) -> Vec<String> {
     for spec in &report.specs {
         for r in &spec.requirements {
             requirement_annotations(&spec.id, &spec.path, r, &mut out);
+        }
+        // A failing success criterion is worth a look, never a failure.
+        for sc in spec
+            .success
+            .iter()
+            .filter(|s| s.measure == Measure::Failing)
+        {
+            for t in sc.tests.iter().filter(|t| !t.run.passed && !t.run.skipped) {
+                let (file, line) = failure_place(t);
+                out.push(annotation(
+                    "warning",
+                    &file,
+                    line,
+                    &format!("{}.{} failing (does not block)", spec.id, sc.id),
+                    &format!("{}: {}", proof(t), sc.text),
+                ));
+            }
         }
         for p in &spec.problems {
             out.push(format!(
@@ -396,19 +463,64 @@ pub fn html(report: &Report) -> String {
                     test_word(t)
                 );
             }
+            if !r.unmet.is_empty() {
+                let _ = write!(
+                    by,
+                    "<div class=\"{class}\">not met: {}</div>",
+                    html_escape(&r.unmet.join(", "))
+                );
+            } else if by.is_empty() && r.status == Status::Pass {
+                by = "<div class=\"pass\">its acceptance criteria</div>".into();
+            }
             if by.is_empty() {
                 by = "<div class=\"no_test\">no test</div>".into();
             }
+            let why = r.why.as_deref().map_or(String::new(), |w| {
+                format!("<div class=\"kind\">Why: {}</div>", html_escape(w))
+            });
             let _ = write!(
                 out,
                 "<tr><td class=\"{class}\">{}</td><td class=\"id\">{}<div class=\"kind\">{}</div></td>\
-                 <td>{}<div class=\"kind\">{}:{}</div></td><td class=\"proof\">{by}</td></tr>",
+                 <td>{}{why}<div class=\"kind\">{}:{}</div></td><td class=\"proof\">{by}</td></tr>",
                 mark(r.status),
-                html_escape(&r.id),
+                html_escape(&r.label()),
                 kind(&r.id),
                 html_escape(&r.text),
                 html_escape(&spec.path),
                 r.line
+            );
+        }
+        for sc in &spec.success {
+            let class = match sc.measure {
+                Measure::Measured => "pass",
+                Measure::Failing => "fail",
+                Measure::NotMeasured => "no_test",
+            };
+            let mut by = String::new();
+            for t in &sc.tests {
+                let _ = write!(by, "<div>{} {}</div>", html_escape(&proof(t)), test_word(t));
+            }
+            let _ = write!(
+                out,
+                "<tr><td class=\"{class}\">{}</td><td class=\"id\">{}<div class=\"kind\">success criterion</div></td>\
+                 <td>{}<div class=\"kind\">{}:{}</div></td><td class=\"proof\">{by}<div class=\"{class}\">{}, does not block</div></td></tr>",
+                criterion_mark(sc),
+                html_escape(&sc.id),
+                html_escape(&sc.text),
+                html_escape(&spec.path),
+                sc.line,
+                sc.measure.word()
+            );
+        }
+        for a in &spec.assumptions {
+            let _ = write!(
+                out,
+                "<tr><td></td><td class=\"id\">{}<div class=\"kind\">assumption</div></td>\
+                 <td>{}<div class=\"kind\">{}:{}</div></td><td class=\"proof\">taken as true, not tested</td></tr>",
+                html_escape(&a.id),
+                html_escape(&a.text),
+                html_escape(&spec.path),
+                a.line
             );
         }
         out.push_str("</table>");
@@ -550,5 +662,79 @@ mod tests {
         );
         assert!(page.contains("open --&gt; locked"), "{page}");
         assert!(page.contains("specs/login.md:4"), "{page}");
+    }
+
+    fn format_report() -> Report {
+        let dir = tempfile::tempdir().unwrap();
+        let src = "// spec: login.AC-001\nfn locked() {}\n// spec: login.SC-001\nfn bench() {}\n";
+        std::fs::write(dir.path().join("a.rs"), src).unwrap();
+        let spec = parse(
+            "login",
+            "specs/login.md",
+            "# Login\n- R-001: lock after 5\n  Why: stops guessing.\n  - AC-001: Given 5, then 423\n  - AC-002: Given 4, then 200\n- SC-001: under 200 ms\n- AS-001: one database\n",
+        );
+        check(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            std::slice::from_ref(&spec),
+            &scan_text("a.rs", src),
+            &Fake::new(vec![]),
+        )
+    }
+
+    // spec: format.R9, format.R11
+    #[test]
+    fn the_report_gives_reasons_criteria_success_and_assumptions() {
+        let r = format_report();
+        let md = summary(&r);
+        assert!(
+            md.contains("| · | `login.R-001` | lock after 5 | AC-002 has no test |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| · | `login.AC-002 (R-001)` | Given 4, then 200 | no test |"),
+            "{md}"
+        );
+        assert!(
+            md.contains(
+                "| · | R-001 | lock after 5 (Why: stops guessing.) | not met: AC-002 has no test |"
+            ),
+            "{md}"
+        );
+        assert!(
+            md.contains("| ✓ | SC-001 | under 200 ms | bench (a.rs:4) passed |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("Assumptions (taken as true, not tested):\n\n- AS-001: one database\n"),
+            "{md}"
+        );
+
+        let page = html(&r);
+        assert!(
+            page.contains("<div class=\"kind\">Why: stops guessing.</div>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("AC-001 (R-001)<div class=\"kind\">acceptance criterion</div>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("SC-001<div class=\"kind\">success criterion</div>"),
+            "{page}"
+        );
+        assert!(page.contains("measured, does not block"), "{page}");
+        assert!(
+            page.contains("AS-001<div class=\"kind\">assumption</div>"),
+            "{page}"
+        );
+
+        // The requirement standing on its criteria is not annotated itself; AC-002 is.
+        let notes = annotations(&r);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("title=login.AC-002 has no test"),
+            "{notes:?}"
+        );
     }
 }

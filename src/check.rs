@@ -2,7 +2,7 @@
 //! A requirement may also be linked to a Bend law; see [`crate::bend`].
 
 use crate::bend::{self, LawState};
-use crate::spec::Spec;
+use crate::spec::{Kind, Requirement, Spec};
 use crate::tags::Tag;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -248,10 +248,58 @@ impl LinkedTest {
 #[derive(Debug, Clone, Serialize)]
 pub struct RequirementReport {
     pub id: String,
+    pub kind: Kind,
     pub text: String,
     /// The requirement's line in the spec file.
     pub line: usize,
     pub status: Status,
+    pub tests: Vec<LinkedTest>,
+    /// For an acceptance criterion: its requirement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// For a requirement with acceptance criteria: those that fail or have no test, each as
+    /// `AC-001 fails` or `AC-002 has no test`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmet: Vec<String>,
+}
+
+impl RequirementReport {
+    /// `AC-001 (R-003)` for an acceptance criterion, else the id.
+    pub fn label(&self) -> String {
+        match &self.parent {
+            Some(p) => format!("{} ({p})", self.id),
+            None => self.id.clone(),
+        }
+    }
+}
+
+/// How a success criterion stands. It never blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    Measured,
+    Failing,
+    NotMeasured,
+}
+
+impl Measure {
+    pub fn word(self) -> &'static str {
+        match self {
+            Measure::Measured => "measured",
+            Measure::Failing => "failing",
+            Measure::NotMeasured => "not measured",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CriterionReport {
+    pub id: String,
+    pub text: String,
+    pub line: usize,
+    pub measure: Measure,
     pub tests: Vec<LinkedTest>,
 }
 
@@ -263,6 +311,12 @@ pub struct SpecReport {
     pub passed: usize,
     pub total: usize,
     pub requirements: Vec<RequirementReport>,
+    /// Success criteria: shown, never counted in `passed` or `total`.
+    #[serde(default)]
+    pub success: Vec<CriterionReport>,
+    /// Assumptions: listed, with no status.
+    #[serde(default)]
+    pub assumptions: Vec<Requirement>,
     pub problems: Vec<String>,
 }
 
@@ -338,16 +392,59 @@ impl Report {
     }
 }
 
-/// Tags that point at no known spec or requirement.
+/// Tags that point at no known spec or requirement. A tag naming a success criterion or an
+/// assumption names something known.
 pub fn unknown_tags(specs: &[Spec], tags: &[Tag]) -> Vec<Tag> {
     tags.iter()
         .filter(|t| {
-            !specs
-                .iter()
-                .any(|s| s.id == t.spec && s.requirement(&t.requirement).is_some())
+            !specs.iter().any(|s| {
+                s.id == t.spec
+                    && (s.requirement(&t.requirement).is_some()
+                        || s.success_criterion(&t.requirement).is_some()
+                        || s.assumption(&t.requirement).is_some())
+            })
         })
         .cloned()
         .collect()
+}
+
+/// The status of a test list: fail when one failed, no test when there is none or one was
+/// skipped, else pass.
+fn status_of(tests: &[LinkedTest]) -> Status {
+    if tests.iter().any(|t| !t.run.passed && !t.run.skipped) {
+        Status::Fail
+    } else if tests.is_empty() || tests.iter().any(|t| t.run.skipped) {
+        Status::NoTest
+    } else {
+        Status::Pass
+    }
+}
+
+/// A requirement's status with its acceptance criteria: it fails when it or one of them fails,
+/// has no test when one of them has none, and passes when its own tests (if any) and every
+/// criterion pass. Also gives the criteria that are not met.
+fn with_criteria(own: &[LinkedTest], criteria: &[(&str, Status)]) -> (Status, Vec<String>) {
+    let unmet: Vec<String> = criteria
+        .iter()
+        .filter_map(|(id, s)| match s {
+            Status::Fail => Some(format!("{id} fails")),
+            Status::NoTest => Some(format!("{id} has no test")),
+            Status::Pass => None,
+        })
+        .collect();
+    let own = if own.is_empty() {
+        Status::Pass
+    } else {
+        status_of(own)
+    };
+    let status = if own == Status::Fail || criteria.iter().any(|(_, s)| *s == Status::Fail) {
+        Status::Fail
+    } else if own == Status::NoTest || criteria.iter().any(|(_, s)| *s == Status::NoTest) {
+        Status::NoTest
+    } else {
+        Status::Pass
+    };
+    (status, unmet)
 }
 
 /// Runs every test linked to `specs` (each `file:line` once, a few at a time) and builds the
@@ -359,9 +456,15 @@ pub fn check(
     tags: &[Tag],
     runner: &dyn Runner,
 ) -> Report {
+    // A tag on an assumption runs nothing: no test proves an assumption.
+    let on_assumption = |t: &Tag| {
+        specs
+            .iter()
+            .any(|s| s.id == t.spec && s.assumption(&t.requirement).is_some())
+    };
     let wanted: Vec<&Tag> = tags
         .iter()
-        .filter(|t| specs.iter().any(|s| s.id == t.spec))
+        .filter(|t| specs.iter().any(|s| s.id == t.spec) && !on_assumption(t))
         .collect();
     let (laws, tests): (Vec<&Tag>, Vec<&Tag>) = wanted.iter().partition(|t| is_law(t));
 
@@ -380,36 +483,82 @@ pub fn check(
 
     let mut reports = Vec::new();
     for spec in specs {
-        let mut reqs = Vec::new();
-        for req in &spec.requirements {
-            let tests: Vec<LinkedTest> = wanted
+        let linked = |id: &str| -> Vec<LinkedTest> {
+            wanted
                 .iter()
-                .filter(|t| t.spec == spec.id && t.requirement == req.id)
+                .filter(|t| t.spec == spec.id && t.requirement == id)
                 .map(|t| LinkedTest {
                     file: t.file.clone(),
                     line: t.test_line,
                     name: t.test_name.clone(),
                     run: runs[&(t.file.clone(), t.test_line)].clone(),
                 })
+                .collect()
+        };
+        let mut reqs: Vec<RequirementReport> = spec
+            .requirements
+            .iter()
+            .map(|req| {
+                let tests = linked(&req.id);
+                RequirementReport {
+                    id: req.id.clone(),
+                    kind: req.kind,
+                    text: req.text.clone(),
+                    line: req.line,
+                    status: status_of(&tests),
+                    tests,
+                    parent: req.parent.clone(),
+                    why: req.why.clone(),
+                    unmet: Vec::new(),
+                }
+            })
+            .collect();
+        // A requirement with acceptance criteria stands on them too.
+        for i in 0..reqs.len() {
+            let criteria: Vec<(&str, Status)> = reqs
+                .iter()
+                .filter(|c| c.parent.as_deref() == Some(reqs[i].id.as_str()))
+                .map(|c| (c.id.as_str(), c.status))
                 .collect();
-            let status = if tests.iter().any(|t| !t.run.passed && !t.run.skipped) {
-                Status::Fail
-            } else if tests.is_empty() || tests.iter().any(|t| t.run.skipped) {
-                Status::NoTest
-            } else {
-                Status::Pass
-            };
-            reqs.push(RequirementReport {
-                id: req.id.clone(),
-                text: req.text.clone(),
-                line: req.line,
-                status,
-                tests,
-            });
+            if criteria.is_empty() {
+                continue;
+            }
+            let (status, unmet) = with_criteria(&reqs[i].tests, &criteria);
+            reqs[i].status = status;
+            reqs[i].unmet = unmet;
         }
+        let success = spec
+            .success
+            .iter()
+            .map(|sc| {
+                let tests = linked(&sc.id);
+                let measure = match status_of(&tests) {
+                    Status::Pass => Measure::Measured,
+                    Status::Fail => Measure::Failing,
+                    Status::NoTest => Measure::NotMeasured,
+                };
+                CriterionReport {
+                    id: sc.id.clone(),
+                    text: sc.text.clone(),
+                    line: sc.line,
+                    measure,
+                    tests,
+                }
+            })
+            .collect();
         let passed = reqs.iter().filter(|r| r.status == Status::Pass).count();
         let mut problems = spec.problems.clone();
         problems.extend(misplaced_laws(spec, &laws));
+        problems.extend(
+            tags.iter()
+                .filter(|t| t.spec == spec.id && spec.assumption(&t.requirement).is_some())
+                .map(|t| {
+                    format!(
+                        "{}:{}: spec: {}.{} names an assumption; no test proves an assumption",
+                        t.file, t.tag_line, t.spec, t.requirement
+                    )
+                }),
+        );
         reports.push(SpecReport {
             id: spec.id.clone(),
             path: spec.path.clone(),
@@ -417,6 +566,8 @@ pub fn check(
             passed,
             total: reqs.len(),
             requirements: reqs,
+            success,
+            assumptions: spec.assumptions.clone(),
             problems,
         });
     }
@@ -601,18 +752,37 @@ pub fn render(report: &Report) -> String {
                 Status::Fail => "✗",
                 Status::NoTest => "·",
             };
+            // An acceptance criterion sits under its requirement.
+            let pad = if req.parent.is_some() { "  " } else { "" };
+            let label = req.label();
+            let has_criteria = spec
+                .requirements
+                .iter()
+                .any(|c| c.parent.as_deref() == Some(req.id.as_str()));
             if req.tests.is_empty() {
-                let _ = writeln!(out, "  {mark} {}  no test  ({})", req.id, req.text);
+                if has_criteria {
+                    let how = if req.unmet.is_empty() {
+                        "its acceptance criteria pass".to_string()
+                    } else {
+                        format!("not met: {}", req.unmet.join(", "))
+                    };
+                    let _ = writeln!(out, "  {mark} {label}  {how}");
+                } else {
+                    let _ = writeln!(out, "{pad}  {mark} {label}  no test  ({})", req.text);
+                }
                 continue;
             }
+            // Two spaces at least between the id and the test, and its later tests lined up.
+            let w = (label.chars().count() + 1).max(3);
             for (i, test) in req.tests.iter().enumerate() {
-                let id = if i == 0 { req.id.as_str() } else { "" };
+                let id = if i == 0 { label.as_str() } else { "" };
+                let _ = write!(out, "{pad}");
                 // Each line shows its own result; the requirement passes when all do.
                 let mark = if test.run.passed { "✓" } else { "✗" };
                 if let Some(state) = test.run.law {
                     let _ = writeln!(
                         out,
-                        "  {mark} {id:<3} law {}  {}",
+                        "  {mark} {id:<w$} law {}  {}",
                         test.label(),
                         state.word()
                     );
@@ -623,11 +793,11 @@ pub fn render(report: &Report) -> String {
                     continue;
                 }
                 if test.run.skipped {
-                    let _ = writeln!(out, "  · {id:<3} {}  SKIPPED", test.label());
+                    let _ = writeln!(out, "  · {id:<w$} {}  SKIPPED", test.label());
                     continue;
                 }
                 let state = if test.run.passed { "" } else { "  FAIL" };
-                let _ = writeln!(out, "  {mark} {id:<3} {}{state}", test.label());
+                let _ = writeln!(out, "  {mark} {id:<w$} {}{state}", test.label());
                 if let Some(err) = &test.run.error {
                     let _ = writeln!(out, "        {err}");
                 }
@@ -644,6 +814,32 @@ pub fn render(report: &Report) -> String {
                     let _ = writeln!(out, "        {why}");
                 }
             }
+            if !req.unmet.is_empty() {
+                let _ = writeln!(out, "        not met: {}", req.unmet.join(", "));
+            }
+        }
+        for sc in &spec.success {
+            let mark = match sc.measure {
+                Measure::Measured => "✓",
+                Measure::Failing => "✗",
+                Measure::NotMeasured => "·",
+            };
+            if sc.tests.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "  {mark} {}  not measured, does not block  ({})",
+                    sc.id, sc.text
+                );
+                continue;
+            }
+            let by: Vec<String> = sc.tests.iter().map(LinkedTest::label).collect();
+            let _ = writeln!(
+                out,
+                "  {mark} {}  {}  {}, does not block",
+                sc.id,
+                by.join(", "),
+                sc.measure.word()
+            );
         }
         for p in &spec.problems {
             let _ = writeln!(out, "  ! {p}");
@@ -987,6 +1183,179 @@ pub mod tests {
             ..Default::default()
         };
         assert!(from_file(&unclean, Some("x")).is_none());
+    }
+
+    /// A login spec in the new format: R-001 with two acceptance criteria, R-002 with one
+    /// and its own test, a success criterion and an assumption.
+    fn format_project(src: &str) -> (tempfile::TempDir, Vec<Spec>, Vec<Tag>) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), src).unwrap();
+        let spec = parse(
+            "login",
+            "specs/login.md",
+            "# Login\n\
+             - R-001: lock after 5 wrong passwords\n\
+             \x20 - AC-001: Given 5 wrong, when right, then 423\n\
+             \x20 - AC-002: Given 4 wrong, when right, then 200\n\
+             - R-002: sign in\n\
+             \x20 - AC-003: Given the right password, then 200\n\
+             - SC-001: sign in answers in under 200 ms\n\
+             - SC-002: 90% sign in on the first try\n\
+             - AS-001: the users table is reused\n",
+        );
+        let tags = scan_text("a.rs", src);
+        (dir, vec![spec], tags)
+    }
+
+    const FORMAT_SRC: &str = "// spec: login.AC-001\nfn locked() {}\n// spec: login.R-002\nfn signs_in() {}\n// spec: login.AC-003\nfn right_password() {}\n// spec: login.SC-001\nfn bench_sign_in() {}\n";
+
+    // spec: format.R6
+    #[test]
+    fn an_acceptance_criterion_is_checked_like_a_requirement() {
+        let (dir, specs, tags) = format_project(FORMAT_SRC);
+        let report = check(
+            dir.path(),
+            &specs,
+            &specs,
+            &tags,
+            &Fake::new(vec!["right_password"]),
+        );
+        let status = |id: &str| {
+            report.specs[0]
+                .requirements
+                .iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status("AC-001"), Status::Pass);
+        assert_eq!(status("AC-002"), Status::NoTest);
+        assert_eq!(status("AC-003"), Status::Fail);
+        // Requirements and their criteria are counted alike; success criteria are not.
+        assert_eq!(report.total, 5);
+    }
+
+    // spec: format.R7
+    #[test]
+    fn a_requirement_passes_only_when_each_of_its_criteria_does() {
+        let (dir, specs, tags) = format_project(FORMAT_SRC);
+        let report = check(
+            dir.path(),
+            &specs,
+            &specs,
+            &tags,
+            &Fake::new(vec!["right_password"]),
+        );
+        let r = &report.specs[0].requirements;
+        // R-001: AC-001 passes, AC-002 has no test.
+        assert_eq!(r[0].status, Status::NoTest);
+        assert_eq!(r[0].unmet, ["AC-002 has no test"]);
+        // R-002: its own test passes, AC-003 fails.
+        assert_eq!(r[3].status, Status::Fail);
+        assert_eq!(r[3].unmet, ["AC-003 fails"]);
+        let text = render(&report);
+        assert!(
+            text.contains("  · R-001  not met: AC-002 has no test\n"),
+            "{text}"
+        );
+        assert!(text.contains("        not met: AC-003 fails\n"), "{text}");
+
+        // Every criterion passing, and no own test: the requirement passes.
+        let src = format!("{FORMAT_SRC}// spec: login.AC-002\nfn four_wrong() {{}}\n");
+        let (dir, specs, tags) = format_project(&src);
+        let report = check(dir.path(), &specs, &specs, &tags, &Fake::new(vec![]));
+        assert_eq!(report.specs[0].requirements[0].status, Status::Pass);
+        assert!(report.ok, "{}", render(&report));
+        let text = render(&report);
+        assert!(
+            text.contains("  ✓ R-001  its acceptance criteria pass\n"),
+            "{text}"
+        );
+    }
+
+    // spec: format.R8
+    #[test]
+    fn a_criterion_is_shown_under_its_requirement_with_both_ids() {
+        let (dir, specs, tags) = format_project(FORMAT_SRC);
+        let report = check(dir.path(), &specs, &specs, &tags, &Fake::new(vec![]));
+        let text = render(&report);
+        let r1 = text.find("R-001").unwrap();
+        let ac1 = text
+            .find("    ✓ AC-001 (R-001)  locked  a.rs:2\n")
+            .expect(&text);
+        let ac2 = text
+            .find("    · AC-002 (R-001)  no test  (Given 4 wrong, when right, then 200)\n")
+            .expect(&text);
+        let r2 = text.find("  ✓ R-002  signs_in").expect(&text);
+        assert!(r1 < ac1 && ac1 < ac2 && ac2 < r2, "{text}");
+    }
+
+    // spec: format.R10
+    #[test]
+    fn a_success_criterion_is_measured_and_never_blocks() {
+        let src = format!("{FORMAT_SRC}// spec: login.AC-002\nfn four_wrong() {{}}\n");
+        let (dir, specs, tags) = format_project(&src);
+        let report = check(
+            dir.path(),
+            &specs,
+            &specs,
+            &tags,
+            &Fake::new(vec!["bench_sign_in"]),
+        );
+        let sc = &report.specs[0].success;
+        assert_eq!(sc[0].measure, Measure::Failing);
+        assert_eq!(sc[1].measure, Measure::NotMeasured);
+        // A failing success criterion leaves the check passing.
+        assert!(report.ok);
+        assert_eq!(report.total, 5);
+        let text = render(&report);
+        assert!(
+            text.contains("  ✗ SC-001  bench_sign_in  a.rs:8  failing, does not block\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "  · SC-002  not measured, does not block  (90% sign in on the first try)\n"
+            ),
+            "{text}"
+        );
+        let notes = crate::report::annotations(&report);
+        assert_eq!(
+            notes,
+            [
+                "::warning file=a.rs,line=8,title=login.SC-001 failing (does not block)::bench_sign_in (a.rs:8): sign in answers in under 200 ms"
+            ]
+        );
+
+        let report = check(dir.path(), &specs, &specs, &tags, &Fake::new(vec![]));
+        assert_eq!(report.specs[0].success[0].measure, Measure::Measured);
+    }
+
+    // spec: format.R11
+    #[test]
+    fn a_tag_naming_an_assumption_is_a_problem() {
+        let src = format!("{FORMAT_SRC}// spec: login.AS-001\nfn reuses_table() {{}}\n");
+        let (dir, specs, tags) = format_project(&src);
+        let runner = Fake::new(vec![]);
+        let report = check(dir.path(), &specs, &specs, &tags, &runner);
+        assert!(report.unknown_tags.is_empty());
+        assert_eq!(
+            report.specs[0].problems,
+            ["a.rs:9: spec: login.AS-001 names an assumption; no test proves an assumption"]
+        );
+        assert!(!report.ok);
+        // The tagged test is not run.
+        assert!(
+            !runner
+                .calls
+                .lock()
+                .unwrap()
+                .contains_key(&("a.rs".to_string(), 10))
+        );
+        assert_eq!(
+            report.specs[0].assumptions[0].text,
+            "the users table is reused"
+        );
     }
 
     #[test]

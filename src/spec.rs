@@ -1,4 +1,5 @@
-//! Specs: markdown files under `specs/` whose list items `- R1: ...` are requirements.
+//! Specs: markdown files under `specs/` whose list items `- R-001: ...` (or the older
+//! `- R1: ...`) are requirements, with acceptance criteria, success criteria and assumptions.
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -6,21 +7,108 @@ use std::path::{Path, PathBuf};
 
 pub const SPECS_DIR: &str = "specs";
 
+/// What an id marks. Every kind but success criteria and assumptions must be proven before the
+/// agent may stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// `R-001`, `FR-001` (spec-kit) or `R1`.
+    Requirement,
+    /// `AC-001`: a Given/When/Then example under a requirement.
+    Acceptance,
+    /// `ST-001` or `S1`, in a Mermaid state diagram.
+    State,
+    /// `FL-001` or `F1`, in a Mermaid sequence diagram.
+    Flow,
+    /// `IN-001` or `I1`, in a Mermaid C4 diagram.
+    Integration,
+    /// `API-001` or `A1`, in an OpenAPI block.
+    Api,
+    /// `SC-001`: measured, never blocking.
+    Success,
+    /// `AS-001`: taken as true, never tested.
+    Assumption,
+}
+
+impl Kind {
+    /// The kind an id names: `R-001` and the like (a kind, a hyphen, three or more digits), or
+    /// an old id such as `R1`. None when it is no id.
+    pub fn of(id: &str) -> Option<Kind> {
+        if let Some((prefix, digits)) = id.split_once('-') {
+            if digits.len() < 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            return match prefix {
+                "R" | "FR" => Some(Kind::Requirement),
+                "AC" => Some(Kind::Acceptance),
+                "ST" => Some(Kind::State),
+                "FL" => Some(Kind::Flow),
+                "IN" => Some(Kind::Integration),
+                "API" => Some(Kind::Api),
+                "SC" => Some(Kind::Success),
+                "AS" => Some(Kind::Assumption),
+                _ => None,
+            };
+        }
+        let mut chars = id.chars();
+        let first = chars.next()?;
+        let digits = chars.as_str();
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        match first {
+            'R' => Some(Kind::Requirement),
+            'S' => Some(Kind::State),
+            'F' => Some(Kind::Flow),
+            'I' => Some(Kind::Integration),
+            'A' => Some(Kind::Api),
+            _ => None,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Requirement => "requirement",
+            Kind::Acceptance => "acceptance criterion",
+            Kind::State => "state",
+            Kind::Flow => "flow",
+            Kind::Integration => "integration",
+            Kind::Api => "API",
+            Kind::Success => "success criterion",
+            Kind::Assumption => "assumption",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Requirement {
     pub id: String,
+    pub kind: Kind,
     pub text: String,
     pub line: usize,
+    /// For an acceptance criterion: the requirement it is indented under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// The reason, from an indented `Why:` line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Spec {
-    /// The path under `specs/` without `.md`, such as `login` or `auth/login`.
+    /// The path under `specs/` without `.md`, such as `login` or `auth/login`; a spec-kit
+    /// `specs/<folder>/spec.md` is `<folder>`.
     pub id: String,
     /// The path relative to the project root, such as `specs/login.md`.
     pub path: String,
     pub title: String,
+    /// Everything that must be proven: requirements, their acceptance criteria, and the ids in
+    /// diagrams and the API.
     pub requirements: Vec<Requirement>,
+    /// Success criteria: shown as measured or not, never blocking.
+    pub success: Vec<Requirement>,
+    /// Assumptions: listed, never tested.
+    pub assumptions: Vec<Requirement>,
     /// Mistakes in the file, such as a requirement id used twice.
     pub problems: Vec<String>,
 }
@@ -28,6 +116,30 @@ pub struct Spec {
 impl Spec {
     pub fn requirement(&self, id: &str) -> Option<&Requirement> {
         self.requirements.iter().find(|r| r.id == id)
+    }
+
+    pub fn success_criterion(&self, id: &str) -> Option<&Requirement> {
+        self.success.iter().find(|r| r.id == id)
+    }
+
+    pub fn assumption(&self, id: &str) -> Option<&Requirement> {
+        self.assumptions.iter().find(|r| r.id == id)
+    }
+
+    /// Nothing in it: not a spec.
+    pub fn is_empty(&self) -> bool {
+        self.requirements.is_empty() && self.success.is_empty() && self.assumptions.is_empty()
+    }
+}
+
+/// A spec's id from its path under `specs/`: `auth/login.md` is `auth/login`, and a spec-kit
+/// `001-login/spec.md` is `001-login`.
+pub fn id_from_path(rel: &str) -> String {
+    let rel = rel.replace('\\', "/");
+    let id = rel.strip_suffix(".md").unwrap_or(&rel);
+    match id.strip_suffix("/spec") {
+        Some(folder) if !folder.is_empty() => folder.to_string(),
+        _ => id.to_string(),
     }
 }
 
@@ -55,14 +167,13 @@ pub fn load_all(root: &Path) -> Result<Vec<Spec>> {
         }
         let text =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        let rel = path.strip_prefix(&dir).unwrap_or(path);
-        let id = rel.with_extension("").to_string_lossy().replace('\\', "/");
+        let rel = path.strip_prefix(&dir).unwrap_or(path).to_string_lossy();
         let spec = parse(
-            &id,
-            &format!("{SPECS_DIR}/{}", rel.to_string_lossy()),
+            &id_from_path(&rel),
+            &format!("{SPECS_DIR}/{}", rel.replace('\\', "/")),
             &text,
         );
-        if !spec.requirements.is_empty() {
+        if !spec.is_empty() {
             specs.push(spec);
         }
     }
@@ -70,11 +181,16 @@ pub fn load_all(root: &Path) -> Result<Vec<Spec>> {
     Ok(specs)
 }
 
-/// Turns what a person typed (`login`, `specs/login.md`, `login.md`) into a spec id.
+/// Turns what a person typed (`login`, `specs/login.md`, `login.md`,
+/// `specs/001-login/spec.md`) into a spec id.
 pub fn normalize_id(name: &str) -> String {
     let name = name.trim().trim_start_matches("./");
     let name = name.strip_prefix("specs/").unwrap_or(name);
-    name.strip_suffix(".md").unwrap_or(name).to_string()
+    if name.ends_with(".md") {
+        id_from_path(name)
+    } else {
+        name.to_string()
+    }
 }
 
 /// The kind of fenced block a line sits in.
@@ -96,6 +212,7 @@ struct ApiPlace {
 
 pub fn parse(id: &str, path: &str, text: &str) -> Spec {
     let mut title = String::new();
+    // Every id in file order; split by kind at the end.
     let mut requirements: Vec<Requirement> = Vec::new();
     let mut problems = Vec::new();
     // The requirement whose text can still continue on the next indented line.
@@ -103,14 +220,21 @@ pub fn parse(id: &str, path: &str, text: &str) -> Spec {
     let mut fence = Fence::None;
     // A Mermaid id waiting for the diagram line below it: (id, line of the id).
     let mut waiting: Option<(String, usize)> = None;
+    // The requirement an indented `AC-` item belongs to: (its id, its indent).
+    let mut parent: Option<(String, usize)> = None;
+    // Acceptance criteria under no requirement, reported after the rest.
+    let mut orphans: Vec<String> = Vec::new();
     let mut add = |requirements: &mut Vec<Requirement>, rid: String, text: String, line: usize| {
         if requirements.iter().any(|r| r.id == rid) {
             problems.push(format!("{path}:{line}: {rid} is used twice"));
         }
         requirements.push(Requirement {
+            kind: Kind::of(&rid).expect("only ids are added"),
             id: rid,
             text,
             line,
+            parent: None,
+            why: None,
         });
     };
 
@@ -127,6 +251,7 @@ pub fn parse(id: &str, path: &str, text: &str) -> Spec {
             };
             waiting = None;
             open = false;
+            parent = None;
             continue;
         }
         match &mut fence {
@@ -168,51 +293,92 @@ pub fn parse(id: &str, path: &str, text: &str) -> Spec {
             title = t.trim().to_string();
             continue;
         }
+        let indent = line.len() - line.trim_start().len();
         if let Some((rid, rest)) = requirement_line(trimmed) {
-            add(&mut requirements, rid, rest, i + 1);
+            let kind = Kind::of(&rid).expect("an id");
+            add(&mut requirements, rid.clone(), rest, i + 1);
+            match kind {
+                Kind::Requirement => parent = Some((rid, indent)),
+                Kind::Acceptance => {
+                    let owner = parent.as_ref().filter(|(_, at)| indent > *at);
+                    match owner {
+                        Some((pid, _)) => {
+                            requirements.last_mut().expect("just added").parent =
+                                Some(pid.clone());
+                        }
+                        None => orphans.push(format!(
+                            "{path}:{}: {rid} is under no requirement; indent it under the requirement it proves",
+                            i + 1
+                        )),
+                    }
+                }
+                _ => parent = None,
+            }
             open = true;
             continue;
         }
-        let continues = open
-            && !trimmed.is_empty()
-            && line.starts_with([' ', '\t'])
-            && !trimmed.starts_with(['-', '*']);
+        if open
+            && indent > 0
+            && let Some(why) = trimmed.strip_prefix("Why:")
+        {
+            requirements.last_mut().expect("open requirement").why = Some(why.trim().to_string());
+            open = false;
+            continue;
+        }
+        let continues =
+            open && !trimmed.is_empty() && indent > 0 && !trimmed.starts_with(['-', '*']);
         if continues {
             let req = requirements.last_mut().expect("open requirement");
             req.text.push(' ');
             req.text.push_str(trimmed);
         } else {
             open = false;
+            if indent == 0 && !trimmed.is_empty() {
+                parent = None;
+            }
         }
     }
     if title.is_empty() {
         title = id.to_string();
     }
+    problems.extend(orphans);
+    let (success, rest): (Vec<_>, Vec<_>) = requirements
+        .into_iter()
+        .partition(|r| r.kind == Kind::Success);
+    let (assumptions, requirements): (Vec<_>, Vec<_>) =
+        rest.into_iter().partition(|r| r.kind == Kind::Assumption);
     Spec {
         id: id.to_string(),
         path: path.to_string(),
         title,
         requirements,
+        success,
+        assumptions,
         problems,
     }
 }
 
-/// `- R1: text` or `* R12: text`, giving `("R1", "text")`.
+/// `- R-001: text`, `* R12: text` or spec-kit's `- **FR-001**: text`, giving the id and the
+/// text.
 fn requirement_line(line: &str) -> Option<(String, String)> {
     let rest = line
         .strip_prefix("- ")
-        .or_else(|| line.strip_prefix("* "))?;
-    let (rid, text) = rest.trim_start().split_once(':')?;
+        .or_else(|| line.strip_prefix("* "))?
+        .trim_start();
+    let (rid, text) = match rest.strip_prefix("**") {
+        Some(bold) => {
+            let (rid, after) = bold.split_once("**")?;
+            (rid, after.strip_prefix(':')?)
+        }
+        None => rest.split_once(':')?,
+    };
     is_requirement_id(rid).then(|| (rid.to_string(), text.trim().to_string()))
 }
 
-/// A letter for the kind of requirement followed by one or more digits: `R` a written
-/// requirement, `S` a state transition, `F` a flow, `I` an integration, `A` an API operation or
-/// response.
+/// An id of any kind: `R-001`, `AC-001`, `ST-001`, `FL-001`, `IN-001`, `API-001`, `SC-001`,
+/// `AS-001`, spec-kit's `FR-001`, or an old one such as `R1`, `S1`, `F1`, `I1`, `A1`.
 pub fn is_requirement_id(s: &str) -> bool {
-    s.len() > 1
-        && s.starts_with(['R', 'S', 'F', 'I', 'A'])
-        && s[1..].bytes().all(|b| b.is_ascii_digit())
+    Kind::of(s).is_some()
 }
 
 /// The text after a comment marker: ` S1` gives `("S1", "")`, ` F1: create a post` gives
@@ -430,6 +596,204 @@ mod tests {
         assert_eq!(spec.requirements.len(), 1);
         let dup = parse("x", "specs/x.md", "- S1: a\n```mermaid\n%% S1: b\n```\n");
         assert_eq!(dup.problems, vec!["specs/x.md:3: S1 is used twice"]);
+    }
+
+    // spec: format.R1
+    #[test]
+    fn an_id_is_a_kind_a_hyphen_and_three_or_more_digits() {
+        let kinds: Vec<_> = [
+            "R-001", "AC-001", "ST-001", "FL-001", "IN-001", "API-001", "SC-001", "AS-001",
+            "R-1234",
+        ]
+        .iter()
+        .map(|id| Kind::of(id))
+        .collect();
+        assert_eq!(
+            kinds,
+            [
+                Some(Kind::Requirement),
+                Some(Kind::Acceptance),
+                Some(Kind::State),
+                Some(Kind::Flow),
+                Some(Kind::Integration),
+                Some(Kind::Api),
+                Some(Kind::Success),
+                Some(Kind::Assumption),
+                Some(Kind::Requirement),
+            ]
+        );
+        for not_an_id in ["R-01", "X-001", "AC1", "R-00a", "R-", "-001", "AC", ""] {
+            assert_eq!(Kind::of(not_an_id), None, "{not_an_id}");
+        }
+    }
+
+    // spec: format.R2
+    #[test]
+    fn new_ids_are_read_where_the_old_ones_were() {
+        let text = "# Posts\n\
+            - R-001: a post is saved\n\
+            - SC-001: saving takes under 50 ms\n\
+            - AS-001: one database\n\
+            ```mermaid\n\
+            stateDiagram-v2\n\
+            \x20 %% ST-001\n\
+            \x20 [*] --> Pending: create\n\
+            ```\n\
+            ```mermaid\n\
+            sequenceDiagram\n\
+            \x20 %% FL-001: create a post\n\
+            \x20 %% IN-001: call moderation\n\
+            ```\n\
+            ```openapi\n\
+            paths:\n\
+            \x20 /posts:\n\
+            \x20   post:   # API-001\n\
+            ```\n";
+        let spec = parse("posts", "specs/posts.md", text);
+        let got: Vec<(&str, Kind, &str)> = spec
+            .requirements
+            .iter()
+            .map(|r| (r.id.as_str(), r.kind, r.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("R-001", Kind::Requirement, "a post is saved"),
+                ("ST-001", Kind::State, "[*] --> Pending: create"),
+                ("FL-001", Kind::Flow, "create a post"),
+                ("IN-001", Kind::Integration, "call moderation"),
+                ("API-001", Kind::Api, "POST /posts"),
+            ]
+        );
+        assert_eq!(spec.success[0].id, "SC-001");
+        assert_eq!(spec.assumptions[0].id, "AS-001");
+        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
+    }
+
+    // spec: format.R3
+    #[test]
+    fn old_and_new_ids_live_side_by_side() {
+        let spec = parse(
+            "x",
+            "specs/x.md",
+            "- R1: old\n- R-001: new\n```mermaid\n%% S1: a\n%% ST-001: b\n```\n",
+        );
+        let ids: Vec<&str> = spec.requirements.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["R1", "R-001", "S1", "ST-001"]);
+        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
+    }
+
+    // spec: format.R5
+    #[test]
+    fn an_acceptance_criterion_belongs_to_the_requirement_above_it() {
+        let text = "# Login\n\
+            ## Requirements\n\
+            - R-001: lock after 5 wrong passwords\n\
+            \x20 - AC-001: Given 5 wrong, when right, then 423\n\
+            \n\
+            \x20 - AC-002: Given 4 wrong, when right, then 200\n\
+            - R-002: sign in\n\
+            \x20 - AC-003: Given the right password, then 200\n\
+            ## Notes\n\
+            - AC-004: Given nothing, then nothing\n";
+        let spec = parse("login", "specs/login.md", text);
+        let parents: Vec<(&str, Option<&str>)> = spec
+            .requirements
+            .iter()
+            .map(|r| (r.id.as_str(), r.parent.as_deref()))
+            .collect();
+        assert_eq!(
+            parents,
+            [
+                ("R-001", None),
+                ("AC-001", Some("R-001")),
+                ("AC-002", Some("R-001")),
+                ("R-002", None),
+                ("AC-003", Some("R-002")),
+                ("AC-004", None),
+            ]
+        );
+        assert_eq!(
+            spec.problems,
+            [
+                "specs/login.md:10: AC-004 is under no requirement; indent it under the requirement it proves"
+            ]
+        );
+    }
+
+    // spec: format.R9
+    #[test]
+    fn a_why_line_is_the_reason_not_the_text() {
+        let spec = parse(
+            "login",
+            "specs/login.md",
+            "- R-001: lock after 5\n  wrong passwords\n  Why: stops guessing.\n  - AC-001: Given 5, then 423\n",
+        );
+        let r = &spec.requirements[0];
+        assert_eq!(r.text, "lock after 5 wrong passwords");
+        assert_eq!(r.why.as_deref(), Some("stops guessing."));
+        assert_eq!(spec.requirements[1].parent.as_deref(), Some("R-001"));
+    }
+
+    // spec: format.R13
+    #[test]
+    fn spec_kit_bold_lines_are_requirements_and_success_criteria() {
+        let text = "# Feature Specification: Login\n\
+            ### Functional Requirements\n\
+            - **FR-001**: System MUST return 401 for a wrong password\n\
+            - **FR-002**: System MUST lock after 5 tries\n\
+            ### Measurable Outcomes\n\
+            - **SC-001**: Users sign in in under 2 seconds\n\
+            - **Key Entity**: not an id\n";
+        let spec = parse("001-login", "specs/001-login/spec.md", text);
+        let got: Vec<(&str, Kind, &str)> = spec
+            .requirements
+            .iter()
+            .map(|r| (r.id.as_str(), r.kind, r.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "FR-001",
+                    Kind::Requirement,
+                    "System MUST return 401 for a wrong password"
+                ),
+                (
+                    "FR-002",
+                    Kind::Requirement,
+                    "System MUST lock after 5 tries"
+                ),
+            ]
+        );
+        assert_eq!(spec.success[0].id, "SC-001");
+        assert_eq!(spec.success[0].text, "Users sign in in under 2 seconds");
+    }
+
+    // spec: format.R14
+    #[test]
+    fn a_spec_kit_spec_is_named_after_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let specs = dir.path().join("specs");
+        std::fs::create_dir_all(specs.join("001-login")).unwrap();
+        std::fs::write(
+            specs.join("001-login/spec.md"),
+            "# Login\n- **FR-001**: System MUST return 401\n",
+        )
+        .unwrap();
+        std::fs::write(specs.join("001-login/tasks.md"), "- [ ] T001 Setup\n").unwrap();
+        let all = load_all(dir.path()).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, "001-login");
+        assert_eq!(all[0].path, "specs/001-login/spec.md");
+        assert_eq!(normalize_id("specs/001-login/spec.md"), "001-login");
+        assert_eq!(normalize_id("001-login"), "001-login");
+        let tags =
+            crate::tags::scan_text("a_test.go", "// spec: 001-login.FR-001\nfunc TestA() {}\n");
+        assert_eq!(
+            (tags[0].spec.as_str(), tags[0].requirement.as_str()),
+            ("001-login", "FR-001")
+        );
     }
 
     #[test]

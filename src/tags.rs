@@ -223,6 +223,20 @@ mod tests {
         assert!(scan_text("a.rs", text).is_empty());
     }
 
+    // spec: format.R4
+    #[test]
+    fn a_tag_names_new_ids_like_old_ones() {
+        let tags = scan_text(
+            "a_test.go",
+            "// spec: login.R-001\nfunc TestA() {}\n// spec: login.AC-001, login.AC-002\nfunc TestB() {}\n",
+        );
+        let ids: Vec<_> = tags
+            .iter()
+            .map(|t| format!("{}.{} {}", t.spec, t.requirement, t.test_line))
+            .collect();
+        assert_eq!(ids, ["login.R-001 2", "login.AC-001 4", "login.AC-002 4"]);
+    }
+
     #[test]
     fn reads_test_names() {
         assert_eq!(

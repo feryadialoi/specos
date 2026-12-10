@@ -21,7 +21,7 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Item {
     pub change: Change,
-    /// `requirement` or `law`.
+    /// `requirement`, `law`, `success criterion` or `assumption`.
     pub kind: &'static str,
     /// The spec file or the LAWS.bend file.
     pub file: String,
@@ -36,7 +36,17 @@ pub struct Item {
 impl Item {
     /// It lowers what the project promises: a requirement or law gone, or a law restated.
     pub fn weakens(&self) -> bool {
-        self.change == Change::Removed || (self.kind == "law" && self.change == Change::Changed)
+        match self.kind {
+            "requirement" => self.change == Change::Removed,
+            "law" => self.change != Change::Added,
+            _ => false,
+        }
+    }
+
+    /// A success criterion or assumption removed or changed: worth a reviewer's look, never a
+    /// failure.
+    pub fn warns(&self) -> bool {
+        matches!(self.kind, "success criterion" | "assumption") && self.change != Change::Added
     }
 }
 
@@ -91,14 +101,14 @@ fn files_at(root: &Path, rev: &str, dir: &str) -> Result<Vec<(String, String)>> 
 pub fn specs_at(root: &Path, rev: &str) -> Result<Vec<Spec>> {
     let mut specs = Vec::new();
     for (path, text) in files_at(root, rev, SPECS_DIR)? {
-        let Some(id) = path
+        let Some(rel) = path
             .strip_prefix(&format!("{SPECS_DIR}/"))
-            .and_then(|p| p.strip_suffix(".md"))
+            .filter(|p| p.ends_with(".md"))
         else {
             continue;
         };
-        let s = spec::parse(id, &path, &text);
-        if !s.requirements.is_empty() {
+        let s = spec::parse(&spec::id_from_path(rel), &path, &text);
+        if !s.is_empty() {
             specs.push(s);
         }
     }
@@ -189,30 +199,37 @@ pub fn compare(
     let reqs = |specs: &[Spec]| {
         let mut m = BTreeMap::new();
         for s in specs {
-            for r in &s.requirements {
-                m.insert(
-                    format!("{}.{}", s.id, r.id),
-                    (s.path.clone(), r.line, r.text.clone()),
-                );
+            let lists = [
+                ("requirement", &s.requirements),
+                ("success criterion", &s.success),
+                ("assumption", &s.assumptions),
+            ];
+            for (kind, list) in lists {
+                for r in list {
+                    m.insert(
+                        format!("{}.{}", s.id, r.id),
+                        (kind, s.path.clone(), r.line, r.text.clone()),
+                    );
+                }
             }
         }
         m
     };
     let (old, new) = (reqs(before), reqs(after));
-    for (name, (file, line, text)) in &new {
+    for (name, (kind, file, line, text)) in &new {
         match old.get(name) {
             None => items.push(Item {
                 change: Change::Added,
-                kind: "requirement",
+                kind,
                 file: file.clone(),
                 line: *line,
                 name: name.clone(),
                 before: String::new(),
                 after: text.clone(),
             }),
-            Some((_, _, was)) if was != text => items.push(Item {
+            Some((_, _, _, was)) if was != text => items.push(Item {
                 change: Change::Changed,
-                kind: "requirement",
+                kind,
                 file: file.clone(),
                 line: *line,
                 name: name.clone(),
@@ -222,11 +239,11 @@ pub fn compare(
             _ => {}
         }
     }
-    for (name, (file, line, text)) in &old {
+    for (name, (kind, file, line, text)) in &old {
         if !new.contains_key(name) {
             items.push(Item {
                 change: Change::Removed,
-                kind: "requirement",
+                kind,
                 file: file.clone(),
                 line: *line,
                 name: name.clone(),
@@ -332,11 +349,20 @@ fn totals(d: &Diff) -> String {
             count(d, kind, Change::Removed)
         )
     };
-    format!(
+    let mut out = format!(
         "{}; {}",
         part("requirement", "requirements"),
         part("law", "laws")
-    )
+    );
+    for (kind, plural) in [
+        ("success criterion", "success criteria"),
+        ("assumption", "assumptions"),
+    ] {
+        if d.items.iter().any(|i| i.kind == kind) {
+            out.push_str(&format!("; {}", part(kind, plural)));
+        }
+    }
+    out
 }
 
 pub fn render(d: &Diff, allow_removals: bool) -> String {
@@ -381,7 +407,11 @@ pub fn summary(d: &Diff) -> String {
             Change::Removed => i.before.clone(),
             Change::Added => i.after.clone(),
         };
-        let warn = if i.weakens() { " ⚠️" } else { "" };
+        let warn = if i.weakens() || i.warns() {
+            " ⚠️"
+        } else {
+            ""
+        };
         out.push_str(&format!(
             "| {}{warn} | `{}` | {}:{} | {} |\n",
             sign(i.change),
@@ -396,17 +426,21 @@ pub fn summary(d: &Diff) -> String {
 }
 
 /// A GitHub annotation for each change that weakens the specs: an error, or a warning when
-/// removals are allowed.
+/// removals are allowed. A success criterion or assumption removed or changed is a warning.
 pub fn annotations(d: &Diff, allow_removals: bool) -> Vec<String> {
-    let level = if allow_removals { "warning" } else { "error" };
     d.items
         .iter()
-        .filter(|i| i.weakens())
+        .filter(|i| i.weakens() || i.warns())
         .map(|i| {
-            let what = if i.change == Change::Removed {
-                "removed"
+            let level = if allow_removals || !i.weakens() {
+                "warning"
             } else {
-                "restated"
+                "error"
+            };
+            let what = match i.change {
+                Change::Removed => "removed",
+                _ if i.kind == "law" => "restated",
+                _ => "changed",
             };
             format!(
                 "::{level} file={},line={},title={} {what}::{}",
@@ -535,6 +569,51 @@ mod tests {
         assert!(
             md.contains("| - ⚠️ | `feed.R2` | specs/feed.md:3 | b |"),
             "{md}"
+        );
+    }
+
+    // spec: format.R12
+    #[test]
+    fn success_criteria_and_assumptions_changed_are_warnings() {
+        let before = [parse(
+            "feed",
+            "specs/feed.md",
+            "# Feed\n- R-001: a\n- SC-001: under 200 ms\n- SC-002: 90% first try\n- AS-001: one database\n",
+        )];
+        let after = [parse(
+            "feed",
+            "specs/feed.md",
+            "# Feed\n- R-001: a\n- SC-001: under 500 ms\n- AS-001: two databases\n- AS-002: no mobile\n",
+        )];
+        let d = compare("main", &before, &after, &[], &[]);
+        let got: Vec<(Change, &str, &str)> = d
+            .items
+            .iter()
+            .map(|i| (i.change, i.kind, i.name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Change::Changed, "success criterion", "feed.SC-001"),
+                (Change::Changed, "assumption", "feed.AS-001"),
+                (Change::Removed, "success criterion", "feed.SC-002"),
+                (Change::Added, "assumption", "feed.AS-002"),
+            ]
+        );
+        // Never a failure, always a warning.
+        assert!(!d.weakened());
+        assert_eq!(
+            annotations(&d, false),
+            [
+                "::warning file=specs/feed.md,line=3,title=feed.SC-001 changed::under 200 ms",
+                "::warning file=specs/feed.md,line=4,title=feed.AS-001 changed::one database",
+                "::warning file=specs/feed.md,line=4,title=feed.SC-002 removed::90%25 first try",
+            ]
+        );
+        let text = render(&d, false);
+        assert!(
+            text.ends_with("; 0 added, 1 changed, 1 removed success criteria; 1 added, 1 changed, 0 removed assumptions"),
+            "{text}"
         );
     }
 

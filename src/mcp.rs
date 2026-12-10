@@ -142,10 +142,10 @@ pub fn list(specs: &[Spec]) -> String {
 pub fn describe(root: &Path, spec: &Spec, tags: &[Tag]) -> String {
     let text = std::fs::read_to_string(root.join(&spec.path)).unwrap_or_default();
     let mut out = format!("{}\n\n{}\n\nLinked tests:\n", spec.path, text.trim_end());
-    for req in &spec.requirements {
+    let linked = |id: &str| -> String {
         let linked: Vec<String> = tags
             .iter()
-            .filter(|t| t.spec == spec.id && t.requirement == req.id)
+            .filter(|t| t.spec == spec.id && t.requirement == id)
             .map(|t| {
                 let kind = if t.file.rsplit('/').next() == Some(crate::bend::LAWS_FILE) {
                     "law "
@@ -158,12 +158,37 @@ pub fn describe(root: &Path, spec: &Spec, tags: &[Tag]) -> String {
                 }
             })
             .collect();
-        let shown = if linked.is_empty() {
+        if linked.is_empty() {
             "no test".to_string()
         } else {
             linked.join(", ")
-        };
-        let _ = writeln!(out, "  {}  {shown}", req.id);
+        }
+    };
+    for req in &spec.requirements {
+        match &req.parent {
+            // An acceptance criterion under its requirement.
+            Some(p) => {
+                let _ = writeln!(out, "    {} ({p})  {}", req.id, linked(&req.id));
+            }
+            None => {
+                let _ = writeln!(out, "  {}  {}", req.id, linked(&req.id));
+            }
+        }
+        if let Some(why) = &req.why {
+            let _ = writeln!(out, "      Why: {why}");
+        }
+    }
+    if !spec.success.is_empty() {
+        out.push_str("Success criteria (measured, never blocking):\n");
+        for sc in &spec.success {
+            let _ = writeln!(out, "  {}  {}", sc.id, linked(&sc.id));
+        }
+    }
+    if !spec.assumptions.is_empty() {
+        out.push_str("Assumptions (taken as true, not tested):\n");
+        for a in &spec.assumptions {
+            let _ = writeln!(out, "  {}  {}", a.id, a.text);
+        }
     }
     out.trim_end().to_string()
 }
@@ -227,6 +252,34 @@ mod tests {
         let r = handle(&rpc("tools/call", args), &Fake::new(vec![])).unwrap();
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         assert_eq!(text, "login  Login  2 requirements  (specs/login.md)");
+    }
+
+    // spec: format.R9, format.R11
+    #[test]
+    fn show_gives_each_reason_criterion_and_assumption() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("specs")).unwrap();
+        std::fs::write(
+            dir.path().join("specs/login.md"),
+            "# Login\n- R-001: lock after 5\n  Why: stops guessing.\n  - AC-001: Given 5, then 423\n- SC-001: under 200 ms\n- AS-001: one database\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("a_test.go"),
+            "// spec: login.AC-001\nfunc TestLock() {}\n",
+        )
+        .unwrap();
+        let args = json!({"name": "spec_read", "arguments": {"spec": "login", "root": dir.path()}});
+        let r = handle(&rpc("tools/call", args), &Fake::new(vec![])).unwrap();
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.ends_with(
+                "Linked tests:\n  R-001  no test\n      Why: stops guessing.\n    AC-001 (R-001)  TestLock a_test.go:2\n\
+                 Success criteria (measured, never blocking):\n  SC-001  no test\n\
+                 Assumptions (taken as true, not tested):\n  AS-001  one database"
+            ),
+            "{text}"
+        );
     }
 
     // spec: mcp.R2

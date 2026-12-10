@@ -40,16 +40,17 @@ In a project without a `specs/` folder the hooks print nothing and cost nothing.
    SessionStart, and finds the [touched specs](concepts.md#touched-specs).
    Nothing touched means the agent may stop.
 3. It runs the touched specs' tests (the same as `specos check <spec>`).
-4. Every requirement passes: the agent may stop.
+4. Every requirement and acceptance criterion passes: the agent may stop. Success criteria and
+   assumptions are shown but never block.
 5. Otherwise it blocks the stop and hands the report to the agent as the reason:
 
 ```
 SpecOS: the specs you worked on are not met yet.
 
 specs/login.md  Login  2/3
-  ✓ R1  TestWrongPassword  login_test.go:6
-  ✓ R2  TestRightPassword  login_test.go:13
-  · R3  no test  (5 wrong passwords in a row lock the user: every attempt after that returns 423, even with the right password.)
+  ✓ R-001  TestWrongPassword  login_test.go:6
+  ✓ R-002  TestRightPassword  login_test.go:13
+  · R-003  no test  (5 wrong passwords in a row lock the user: every attempt after that returns 423, even with the right password.)
 2 of 3 requirements pass
 
 Make each requirement pass: fix the failing tests, and add a test with a `spec: <spec>.<id>`
@@ -70,7 +71,7 @@ The agent reads that, keeps working, and tries to stop again. The hook runs agai
 
 ### When you limit the scope
 
-If you say "fix only R1", the agent will usually follow you and not the hook. The hook still
+If you say "fix only R-001", the agent will usually follow you and not the hook. The hook still
 blocks up to 3 times, and the agent explains each time why it stops. That costs a few turns.
 Either accept it, or ask for the whole spec.
 
@@ -86,14 +87,14 @@ specs/login.md
 
 # Login
 
-- R1: A wrong password returns 401.
-- R2: The right password returns 200.
-- R3: 5 wrong passwords in a row lock the user ...
+- R-001: A wrong password returns 401.
+- R-002: The right password returns 200.
+- R-003: 5 wrong passwords in a row lock the user ...
 
 Linked tests:
-  R1  TestWrongPassword login_test.go:6
-  R2  TestRightPassword login_test.go:13
-  R3  no test
+  R-001  TestWrongPassword login_test.go:6
+  R-002  TestRightPassword login_test.go:13
+  R-003  no test
 ```
 
 Without `spec`, it lists the specs: `login  Login  3 requirements  (specs/login.md)`.

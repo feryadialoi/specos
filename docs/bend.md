@@ -7,7 +7,7 @@ tests, so a requirement can have both.
 
 ## Before and after
 
-Before: `specs/feed.md` says "R2: GET /feed?limit=n returns at most n posts", and
+Before: `specs/feed.md` says "R-002: GET /feed?limit=n returns at most n posts", and
 `TestFeedLimit` tries `limit=1` and `limit=3`.
 
 After: `bend/feed/LAWS.bend` also says it exactly, for every list and every `n`, and
@@ -15,9 +15,9 @@ After: `bend/feed/LAWS.bend` also says it exactly, for every list and every `n`,
 
 ```
 specs/feed.md  Feed  3/4
-  ✓ R2  TestFeedLimit  app_test.go:287
-  ✓     law limit_zero  bend/feed/LAWS.bend:5  holds
-  ✗     law limit_empty  bend/feed/LAWS.bend:10  unproven
+  ✓ R-002  TestFeedLimit  app_test.go:287
+  ✓        law limit_zero  bend/feed/LAWS.bend:5  holds
+  ✗        law limit_empty  bend/feed/LAWS.bend:10  unproven
         no `def Laws.limit_empty` in PROOF.bend
 ```
 
@@ -39,7 +39,7 @@ same comment a test gets:
 import Base
 import ./model.bend as F
 
-# spec: feed.R2
+# spec: feed.R-002
 law limit_zero:
   for xs: List<Nat>
   {F.limit(0n, xs) == [] : List<Nat>}

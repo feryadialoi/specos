@@ -17,8 +17,8 @@ on:
   pull_request:
 
 # A newer push makes an older pull request run pointless. On main every run is a release of its
-# own and starts at once (its own group): one run never waits for another's Mac build, and none
-# is cancelled. Two runs at the same time cannot take the same version: the version job reserves
+# own and starts at once (its own group): one run never waits for another, and none is
+# cancelled. Two runs at the same time cannot take the same version: the version job reserves
 # its tag first (below).
 concurrency:
   group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -87,10 +87,19 @@ jobs:
       matrix:
         include:
           # musl: one static binary for any Linux, whatever its glibc.
-          - target: x86_64-unknown-linux-musl
+          - name: linux-x86_64
+            targets: x86_64-unknown-linux-musl
             os: ubuntu-24.04
-          - target: aarch64-unknown-linux-musl
+          - name: linux-aarch64
+            targets: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
+          # Hosted macOS runners are scarce: a job waited 15 minutes for one and was cancelled,
+          # twice in a row, leaving releases without Mac binaries. specos is pure Rust, so zig
+          # links both Mac targets on Linux, which never waits.
+          - name: mac
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+            os: ubuntu-24.04
+            zig: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -100,13 +109,21 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup target add ${{ matrix.target }}
+          rustup target add ${{ matrix.targets }}
       - name: musl tools
-        if: contains(matrix.target, 'musl')
+        if: contains(matrix.targets, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: zig
+        if: matrix.zig
+        uses: mlugg/setup-zig@v2
+      - name: cargo-zigbuild
+        if: matrix.zig
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.os }}
+          key: ${{ matrix.name }}
           # Only main's runs write the cache; a pull request reads it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The tests ran in the specos workflow, which this release waited for.
@@ -114,61 +131,20 @@ jobs:
         env:
           CARGO_INCREMENTAL: "0"
           TAG: ${{ needs.version.outputs.tag }}
+          BUILD: ${{ matrix.zig && 'zigbuild' || 'build' }}
         run: |
-          for t in ${{ matrix.target }}; do
-            SPECOS_VERSION="${TAG#v}" cargo build --locked --release --bin specos --target "$t"
+          for t in ${{ matrix.targets }}; do
+            SPECOS_VERSION="${TAG#v}" cargo $BUILD --locked --release --bin specos --target "$t"
           done
       - name: Package
         run: |
-          if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
-          for t in ${{ matrix.target }}; do
+          for t in ${{ matrix.targets }}; do
             tar -czf specos-$t.tar.gz -C "target/$t/release" specos
-            $sum specos-$t.tar.gz > specos-$t.tar.gz.sha256
+            sha256sum specos-$t.tar.gz > specos-$t.tar.gz.sha256
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: specos-${{ matrix.os }}
-          path: specos-*.tar.gz*
-          retention-days: 7
-
-  # Hosted macOS runners are scarce and a job can wait many minutes for one, so the release does
-  # not wait for it: the Mac binaries are added to the published release when this job is done.
-  # Both Mac targets share one Apple Silicon runner (Intel is cross-compiled).
-  build-mac:
-    needs: version
-    runs-on: macos-15
-    env:
-      TARGETS: aarch64-apple-darwin x86_64-apple-darwin
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SHA }}
-      - name: Toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup target add $TARGETS
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: macos-15
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build
-        env:
-          CARGO_INCREMENTAL: "0"
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          for t in $TARGETS; do
-            SPECOS_VERSION="${TAG#v}" cargo build --locked --release --bin specos --target "$t"
-          done
-      - name: Package
-        run: |
-          for t in $TARGETS; do
-            tar -czf specos-$t.tar.gz -C "target/$t/release" specos
-            shasum -a 256 specos-$t.tar.gz > specos-$t.tar.gz.sha256
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: specos-macos-15
+          name: specos-${{ matrix.name }}
           path: specos-*.tar.gz*
           retention-days: 7
 
@@ -181,7 +157,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: specos-ubuntu-*
+          pattern: specos-*
           path: dist
           merge-multiple: true
       - name: Publish
@@ -191,21 +167,3 @@ jobs:
         run: >-
           gh release create "$TAG" dist/*
           --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes --latest
-
-  # The Mac binaries, added to the release published above once the Mac build is done.
-  release-mac:
-    if: github.event_name == 'workflow_run'
-    needs: [version, build-mac, release]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: specos-macos-15
-          path: dist
-      - name: Upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber

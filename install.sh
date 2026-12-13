@@ -88,10 +88,10 @@ place() {
     cp "$1" "$DIR/specos.new" && chmod 755 "$DIR/specos.new" && mv -f "$DIR/specos.new" "$DIR/specos"
 }
 
-# The newest release's binary for target $1. A release is published once Linux is built and its
-# Mac binaries follow when a macOS runner is free, so for a few minutes the newest release may
-# have none for this machine: then the release before it is the newest that has one. Without the
-# API (rate limited, offline) it is the latest release's.
+# The newest release's binary for target $1. A release publishes every binary at once, but some
+# older ones (v0.1.6) never got their Mac binaries: when the newest release has none for this
+# machine, the newest one that has one is used. Without the API (rate limited, offline) it is the
+# latest release's.
 asset_url() {
     api="https://api.github.com/repos/${REPO#https://github.com/}/releases?per_page=10"
     found=$(curl -fsSL "$api" 2>/dev/null | grep -o "\"browser_download_url\": *\"[^\"]*/specos-$1\.tar\.gz\"" | head -n 1 | sed 's/.*"\(http[^"]*\)"$/\1/')

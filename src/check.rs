@@ -2,6 +2,7 @@
 //! A requirement may also be linked to a Bend law; see [`crate::bend`].
 
 use crate::bend::{self, LawState};
+use crate::cache::PassCache;
 use crate::spec::{Kind, Requirement, Spec};
 use crate::tags::Tag;
 use serde::{Deserialize, Serialize};
@@ -456,6 +457,18 @@ pub fn check(
     tags: &[Tag],
     runner: &dyn Runner,
 ) -> Report {
+    check_with(root, specs, all_specs, tags, runner, None)
+}
+
+/// [`check`], where a test `cache` holds a pass for is not run again.
+pub fn check_with(
+    root: &Path,
+    specs: &[Spec],
+    all_specs: &[Spec],
+    tags: &[Tag],
+    runner: &dyn Runner,
+    cache: Option<&PassCache>,
+) -> Report {
     // A tag on an assumption runs nothing: no test proves an assumption.
     let on_assumption = |t: &Tag| {
         specs
@@ -476,7 +489,7 @@ pub fn check(
     places.dedup();
     let runs = std::thread::scope(|s| {
         let proofs = s.spawn(|| prove_all(root, &laws, runner));
-        let mut runs = run_all(root, &places, runner);
+        let mut runs = run_all(root, &places, runner, cache);
         runs.extend(proofs.join().expect("the Bend thread does not panic"));
         runs
     });
@@ -670,14 +683,25 @@ type Place = (String, usize, Option<String>);
 
 /// Runs every place, a few at a time. A file with several tagged tests runs once, and each
 /// test takes its own result from that run; a test the file run cannot answer for (it failed,
-/// or the tool names no tests and something was not clean) runs again on its own.
+/// or the tool names no tests and something was not clean) runs again on its own. A test
+/// `cache` holds a pass for is not run, and each test that passes is added to it.
 fn run_all(
     root: &Path,
     places: &[Place],
     runner: &dyn Runner,
+    cache: Option<&PassCache>,
 ) -> BTreeMap<(String, usize), TestRun> {
+    let mut cached = BTreeMap::new();
     let mut by_file: BTreeMap<&str, Vec<&Place>> = BTreeMap::new();
     for p in places {
+        if cache.is_some_and(|c| c.passed(root, &p.0, p.1)) {
+            let run = TestRun {
+                note: "passed earlier in this session, and nothing changed since".into(),
+                ..TestRun::passed()
+            };
+            cached.insert((p.0.clone(), p.1), run);
+            continue;
+        }
         by_file.entry(p.0.as_str()).or_default().push(p);
     }
     let jobs: Vec<Vec<&Place>> = by_file.into_values().collect();
@@ -710,7 +734,16 @@ fn run_all(
             });
         }
     });
-    results.into_inner().unwrap()
+    let mut results = results.into_inner().unwrap();
+    if let Some(cache) = cache {
+        for ((file, line), run) in &results {
+            if run.passed && !run.skipped && run.error.is_none() {
+                cache.record(root, file, *line);
+            }
+        }
+    }
+    results.extend(cached);
+    results
 }
 
 /// One test's result taken from its file's run, or None when the run does not settle it.

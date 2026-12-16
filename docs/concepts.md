@@ -161,12 +161,33 @@ The Claude Code Stop hook does not check every spec in the project, only the one
 3. ran `specos check <spec>` or `specos show <spec>` through Bash (`specos check` with no
    names touches every spec), or
 4. changed a file (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) in the same folder as a test
-   tagged with it, or
+   tagged with it, when that test's file uses the changed file, or
 5. changed a file on disk in any other way (`cat > file`, `sed -i`, a script) in the same
-   folder as a test tagged with it, or changed the spec file that way.
+   folder as a test tagged with it, again when the test's file uses it, or changed the spec
+   file that way.
 
 Rule 4 catches the common case where an agent fixes `login.go` without ever opening the spec:
 `login.go` sits next to `login_test.go`, which holds `login` tags.
+
+A test's file uses a changed file when it is that file, or when its source says so:
+
+| Language | The test's file uses `lsp` when it |
+|---|---|
+| Rust | declares or names the module: `mod lsp;`, `lsp::`, or `lsp` in a `use` |
+| TypeScript, JavaScript | imports it by a relative path: `'./lsp'`, `'./lsp.js'`, `require('../src/lsp')` |
+| Python | has an `import` or `from` line naming `lsp` |
+
+Every other case counts the whole folder: Go (a folder is one package), any other language,
+a test in another language than the changed file, and a folder's root file (`main.rs`,
+`lib.rs`, `mod.rs`, `build.rs`, `__init__.py`). So in a Rust crate with all its tests in
+`src/`, an edit to `src/lsp.rs` touches only the specs whose tests sit in files that use `lsp`.
+
+**Passes are remembered.** At each Stop, a test that passes is remembered under a hash of its
+test file and of every file changed this session (`$TMPDIR/specos/<session>.passes.json`). A
+later Stop of the same session does not run it again while that hash is the same, so a Stop
+with no new edits answers at once. Failures are never remembered. The memory belongs to one
+session because the hash leans on the session's snapshot: every file outside the changed list
+is as it was when the session started.
 
 Rules 1 to 4 are read from the Claude Code transcript. Rule 5 works from the files themselves:
 when the session starts, SessionStart records the size and modification time of every project

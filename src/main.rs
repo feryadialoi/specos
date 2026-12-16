@@ -1,4 +1,5 @@
 mod bend;
+mod cache;
 mod check;
 mod diff;
 mod hook;
@@ -12,6 +13,7 @@ mod spec;
 mod strict;
 mod tags;
 mod update;
+mod uses;
 
 use anyhow::{Context, Result, bail};
 use std::io::Read;

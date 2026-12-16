@@ -5,6 +5,7 @@
 //! requirements fails or has no test.
 
 use crate::bend;
+use crate::cache::PassCache;
 use crate::check::{self, Runner};
 use crate::session::{changed_files_specs, touched_specs};
 use crate::snapshot;
@@ -118,13 +119,25 @@ fn stop(
     let all_tags = tags::scan(root);
     let mut touched = touched_specs(&transcript, root, specs, &all_tags);
     let mut notice = None;
+    // The files changed this session, known only when SessionStart took a snapshot.
+    let mut changed = None;
     if let Some(before) = snapshot::load(&snapshot_file(input, state_dir)) {
         let now = snapshot::take(root);
         let files = snapshot::changed(&before, &now);
-        touched.extend(changed_files_specs(&files, specs, &all_tags));
+        touched.extend(changed_files_specs(&files, root, specs, &all_tags));
         notice = laws_notice(input, state_dir, &files, &now);
+        changed = Some(files);
     }
-    let answer = check_touched(input, root, specs, runner, state_dir, &all_tags, &touched);
+    let answer = check_touched(
+        input,
+        root,
+        specs,
+        runner,
+        state_dir,
+        &all_tags,
+        &touched,
+        changed.as_deref(),
+    );
     match (answer, notice) {
         (answer, None) => answer,
         (None, Some(n)) => Some(json!({ "systemMessage": n })),
@@ -174,6 +187,7 @@ fn laws_notice(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_touched(
     input: &Value,
     root: &Path,
@@ -182,6 +196,7 @@ fn check_touched(
     state_dir: &Path,
     all_tags: &[tags::Tag],
     touched: &BTreeSet<String>,
+    changed: Option<&[String]>,
 ) -> Option<Value> {
     if touched.is_empty() {
         return None;
@@ -191,7 +206,19 @@ fn check_touched(
         .filter(|s| touched.contains(&s.id))
         .cloned()
         .collect();
-    let report = check::check(root, &chosen, specs, all_tags, runner);
+    // Passes are kept only when the snapshot says which files changed: the cache's key
+    // stands on that list (see crate::cache).
+    let cache = changed.map(|files| {
+        let file = state_dir.join(format!(
+            "{}.passes.json",
+            input["session_id"].as_str().unwrap_or("unknown")
+        ));
+        PassCache::load(file, root, files)
+    });
+    let report = check::check_with(root, &chosen, specs, all_tags, runner, cache.as_ref());
+    if let Some(cache) = &cache {
+        cache.save();
+    }
 
     let counter = state_dir.join(format!(
         "{}.blocks",
@@ -400,6 +427,55 @@ mod tests {
         handle(&start.to_string(), &runner, state.path()).unwrap();
         let out = handle(&stop_input(&p), &runner, state.path()).unwrap();
         assert!(out["reason"].as_str().unwrap().contains("specs/other.md"));
+    }
+
+    // spec: hooks.R10
+    #[test]
+    fn a_passed_test_is_not_run_again_until_a_file_changes() {
+        let p = project(BOTH, "cmd/main.go");
+        let root = p.dir.path();
+        let state = tempfile::tempdir().unwrap();
+        let runner = Fake::new(vec![]);
+        let runs = |r: &Fake, line: usize| {
+            r.calls
+                .lock()
+                .unwrap()
+                .get(&("login_test.go".to_string(), line))
+                .copied()
+                .unwrap_or(0)
+        };
+
+        // Without a session snapshot nothing is remembered: each stop runs the tests.
+        let bare = project(BOTH, "login_test.go");
+        let bare_state = tempfile::tempdir().unwrap();
+        let bare_runner = Fake::new(vec![]);
+        for _ in 0..2 {
+            assert!(handle(&stop_input(&bare), &bare_runner, bare_state.path()).is_none());
+        }
+        assert_eq!(runs(&bare_runner, 2), 2);
+        assert!(!bare_state.path().join("s1.passes.json").exists());
+
+        let start = json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": root});
+        handle(&start.to_string(), &runner, state.path()).unwrap();
+        std::fs::write(root.join("login.go"), "package login\n").unwrap();
+        assert!(handle(&stop_input(&p), &runner, state.path()).is_none());
+        assert_eq!((runs(&runner, 2), runs(&runner, 4)), (1, 1));
+        // Nothing changed since: no test runs, and the stop is still allowed.
+        assert!(handle(&stop_input(&p), &runner, state.path()).is_none());
+        assert_eq!((runs(&runner, 2), runs(&runner, 4)), (1, 1));
+        // A file changed in the session changes again: both run again.
+        std::fs::write(root.join("login.go"), "package login\n// two\n").unwrap();
+        assert!(handle(&stop_input(&p), &runner, state.path()).is_none());
+        assert_eq!((runs(&runner, 2), runs(&runner, 4)), (2, 2));
+
+        // A failure is never remembered: TestB runs at every stop, the passing TestA once.
+        let failing = Fake::new(vec!["TestB"]);
+        std::fs::write(root.join("login.go"), "package login\n// three\n").unwrap();
+        for _ in 0..2 {
+            let out = handle(&stop_input(&p), &failing, state.path()).unwrap();
+            assert_eq!(out["decision"], "block");
+        }
+        assert_eq!((runs(&failing, 2), runs(&failing, 4)), (1, 2));
     }
 
     // spec: bend.R5

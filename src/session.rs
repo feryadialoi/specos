@@ -2,13 +2,15 @@
 //!
 //! A spec is touched when the agent read or changed its file, asked for it through the
 //! MCP tools or through `specos check` / `specos show` in Bash, or changed a file in a
-//! folder that holds a test tagged with it. Files changed on disk in other ways (a shell
-//! command, a script) are found by comparing snapshots; see [`changed_files_specs`].
+//! folder that holds a test tagged with it and using that file. Files changed on disk in
+//! other ways (a shell command, a script) are found by comparing snapshots; see
+//! [`changed_files_specs`].
 
 use crate::spec::{Spec, normalize_id};
 use crate::tags::Tag;
+use crate::uses::uses_file;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -57,7 +59,14 @@ pub fn touched_specs(
             let Some(rel) = relative(&root, path) else {
                 continue;
             };
-            file_specs(&rel, EDIT_TOOLS.contains(&name), specs, tags, &mut touched);
+            file_specs(
+                &rel,
+                EDIT_TOOLS.contains(&name),
+                &root,
+                specs,
+                tags,
+                &mut touched,
+            );
         }
     }
     touched.retain(|id| specs.iter().any(|s| &s.id == id));
@@ -66,20 +75,27 @@ pub fn touched_specs(
 
 /// The specs touched by files changed on disk during the session, however they were
 /// changed: a changed spec file touches its spec, and any other changed file touches the
-/// specs tagged in its folder.
-pub fn changed_files_specs(files: &[String], specs: &[Spec], tags: &[Tag]) -> BTreeSet<String> {
+/// specs tagged in its folder by tests that use it.
+pub fn changed_files_specs(
+    files: &[String],
+    root: &Path,
+    specs: &[Spec],
+    tags: &[Tag],
+) -> BTreeSet<String> {
     let mut touched = BTreeSet::new();
     for rel in files {
-        file_specs(rel, true, specs, tags, &mut touched);
+        file_specs(rel, true, root, specs, tags, &mut touched);
     }
     touched
 }
 
 /// Adds the specs that the file `rel` touches: its own spec when it is a spec file, and,
-/// when it was changed, the specs tagged by tests in its folder.
+/// when it was changed, the specs tagged by tests in its folder whose file uses it (see
+/// [`uses_file`]).
 fn file_specs(
     rel: &str,
     changed: bool,
+    root: &Path,
     specs: &[Spec],
     tags: &[Tag],
     touched: &mut BTreeSet<String>,
@@ -89,11 +105,16 @@ fn file_specs(
     }
     if changed {
         let dir = folder(rel);
-        touched.extend(
-            tags.iter()
-                .filter(|t| folder(&t.file) == dir)
-                .map(|t| t.spec.clone()),
-        );
+        // Each test file is read once.
+        let mut used: BTreeMap<&str, bool> = BTreeMap::new();
+        for tag in tags.iter().filter(|t| folder(&t.file) == dir) {
+            if *used
+                .entry(&tag.file)
+                .or_insert_with(|| uses_file(root, &tag.file, rel))
+            {
+                touched.insert(tag.spec.clone());
+            }
+        }
     }
 }
 
@@ -197,6 +218,51 @@ mod tests {
         assert_eq!(edit("api/login.go"), 1);
         assert_eq!(edit("main.go"), 0);
         assert_eq!(edit("api/sub/x.go"), 0);
+    }
+
+    // spec: hooks.R9
+    #[test]
+    fn a_changed_file_touches_only_the_specs_whose_test_file_uses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let files = [
+            (
+                "src/problems.rs",
+                "use crate::lsp::Client;\n// spec: problems.R1\nfn a() {}\n",
+            ),
+            (
+                "src/graph.rs",
+                "use crate::files;\n// spec: graph.R1\nfn b() {}\n",
+            ),
+            (
+                "src/ui.test.ts",
+                "import { x } from './lsp';\n// spec: ui.R1\ntest('c', () => {});\n",
+            ),
+        ];
+        let mut tags = Vec::new();
+        for (path, text) in files {
+            std::fs::write(root.join(path), text).unwrap();
+            tags.extend(scan_text(path, text));
+        }
+        let specs: Vec<Spec> = ["problems", "graph", "ui"]
+            .iter()
+            .map(|id| parse(id, &format!("specs/{id}.md"), "- R1: a\n"))
+            .collect();
+        let touched = |changed: &str| {
+            changed_files_specs(&[changed.to_string()], &root, &specs, &tags)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        // Only problems.rs uses the Rust module; the TypeScript test is another language.
+        assert_eq!(touched("src/lsp.rs"), ["problems", "ui"]);
+        // The test file itself, and the TypeScript file it imports.
+        assert_eq!(touched("src/graph.rs"), ["graph", "ui"]);
+        assert_eq!(touched("src/lsp.ts"), ["graph", "problems", "ui"]);
+        assert_eq!(touched("src/other.ts"), ["graph", "problems"]);
+        // A crate root, and a file in no known language, keep the whole folder.
+        assert_eq!(touched("src/main.rs"), ["graph", "problems", "ui"]);
+        assert_eq!(touched("src/config.toml"), ["graph", "problems", "ui"]);
     }
 
     // spec: hooks.R3

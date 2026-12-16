@@ -89,12 +89,20 @@ pub fn scan_text(file: &str, text: &str) -> Vec<Tag> {
             continue;
         }
         // A comment-only line (`//`, `///`, `/*`, `*`, `#`) leaves no code before the tag.
-        let test_line = if code.trim().is_empty() {
+        let mut test_line = if code.trim().is_empty() {
             next_code_line(&lines, i + 1).unwrap_or(i) + 1
         } else {
             i + 1
         };
-        let test_name = lines.get(test_line - 1).and_then(|l| test_name(l));
+        let mut test_name = lines.get(test_line - 1).and_then(|l| test_name(l));
+        // A tag at the top of a test's body belongs to the test opened just above it.
+        if test_name.is_none()
+            && code.trim().is_empty()
+            && let Some((line, name)) = enclosing_test(&lines, i)
+        {
+            test_line = line + 1;
+            test_name = Some(name);
+        }
         for (spec, requirement) in ids {
             tags.push(Tag {
                 spec,
@@ -129,6 +137,23 @@ fn next_code_line(lines: &[&str], from: usize) -> Option<usize> {
                 .iter()
                 .any(|p| t.starts_with(p)))
     })
+}
+
+/// The test whose body starts right after line `tag` (0-based): the code line above it opens a
+/// block (ends with `{` or `:`) and names a test. Its index and name.
+fn enclosing_test(lines: &[&str], tag: usize) -> Option<(usize, String)> {
+    let above = (0..tag).rev().find(|&j| {
+        let t = lines[j].trim();
+        !(t.is_empty()
+            || ["//", "/*", "*", "#", "--"]
+                .iter()
+                .any(|p| t.starts_with(p)))
+    })?;
+    let line = lines[above].trim_end();
+    if !(line.ends_with('{') || line.ends_with(':')) {
+        return None;
+    }
+    test_name(line).map(|name| (above, name))
 }
 
 /// The test's name from its first line: `fn name`, `func Name`, `def name`, or the string in
@@ -214,6 +239,40 @@ mod tests {
         );
         assert_eq!(tags[0].test_line, 1);
         assert_eq!(tags[0].test_name.as_deref(), Some("TestLock"));
+    }
+
+    // spec: tags.R5
+    #[test]
+    fn a_tag_at_the_top_of_a_test_body_points_at_that_test() {
+        let text = "#[test]\nfn caller_is_a_node() {\n    // spec: graph.AC-007\n    let dir = setup();\n}\n";
+        let tags = scan_text("tests/graph.rs", text);
+        assert_eq!(tags[0].test_line, 2);
+        assert_eq!(tags[0].test_name.as_deref(), Some("caller_is_a_node"));
+        let py = scan_text("t.py", "def test_x():\n    # spec: login.R1\n    x = 1\n");
+        assert_eq!(py[0].test_name.as_deref(), Some("test_x"));
+        let go = "func TestA(t *testing.T) {\n\t// spec: login.R1\n\tx := 1\n}\n";
+        assert_eq!(
+            scan_text("a_test.go", go)[0].test_name.as_deref(),
+            Some("TestA")
+        );
+        // Deeper in the body, or under a block that is not a test, nothing is guessed.
+        let deeper = "fn t() {\n    let a = 1;\n    // spec: login.R1\n    let b = 2;\n}\n";
+        assert_eq!(scan_text("a.rs", deeper)[0].test_name, None);
+        let block = "fn t() {\n    if x {\n        // spec: login.R1\n        y();\n";
+        assert_eq!(scan_text("a.rs", block)[0].test_name, None);
+
+        // A whole-file run now settles it: the test does not run again on its own.
+        let dir = tempfile::tempdir().unwrap();
+        let file = "#[test]\nfn caller_is_a_node() {\n    // spec: graph.R1\n    let dir = setup();\n}\n#[test]\nfn other() {\n    // spec: graph.R1\n    go();\n}\n";
+        std::fs::write(dir.path().join("g.rs"), file).unwrap();
+        let specs = vec![crate::spec::parse("graph", "specs/graph.md", "- R1: a\n")];
+        let mut runner = crate::check::tests::Fake::new(vec![]);
+        runner.by_file = true;
+        let tags = scan_text("g.rs", file);
+        let report = crate::check::check(dir.path(), &specs, &specs, &tags, &runner);
+        assert!(report.ok);
+        assert_eq!(*runner.file_calls.lock().unwrap(), ["g.rs"]);
+        assert!(runner.calls.lock().unwrap().is_empty());
     }
 
     // spec: tags.R4

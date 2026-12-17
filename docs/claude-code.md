@@ -26,12 +26,13 @@ PATH="$PWD/target/release:$PATH" claude --plugin-dir "$PWD"
 
 | Part | When | What it does |
 |---|---|---|
-| SessionStart hook | A session starts in a project with `specs/` | Lists the specs and explains tags and `specos check`, so the agent knows the contract. Records the project's files, so Stop can see what changed |
-| Stop hook | The agent tries to end its turn | Checks the specs the agent touched, and blocks the stop while one is not met |
 | `spec_read` tool | The agent calls it | Returns a spec and the tests linked to each requirement, or the list of specs |
 | `spec_status` tool | The agent calls it | Runs a spec's tests and returns the report |
 
-In a project without a `specs/` folder the hooks print nothing and cost nothing.
+**The hooks are off for now.** The plugin no longer registers the SessionStart and Stop hooks:
+running the touched specs' tests at every Stop made sessions wait for minutes, turn after
+turn. `specos hook` still exists, and the rest of this page describes what it does when a
+hooks file runs it. Run `specos check <spec>` yourself, or let CI run it.
 
 ## The Stop hook, step by step
 

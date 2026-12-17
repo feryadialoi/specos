@@ -11,7 +11,7 @@ pub const USAGE: &str = "\
 Usage: specos update [--check] [--force]
 
 Installs the latest SpecOS release when it is newer than this one, with install.sh, into the
-folder this specos is in. The Claude Code plugin (hooks and MCP server) is refreshed with it.
+folder this specos is in. The Claude Code plugin (MCP server) is refreshed with it.
 
   --check   Only say whether a newer release exists (exit code 0 when up to date, 1 when not)
   --force   Install the latest release even when this one is not older";

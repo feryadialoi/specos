@@ -86,7 +86,7 @@ recorded before the `R-001` ids; old ids such as `R1` still work.)
 | 🧩 **Reads spec-kit specs** | `**FR-001**` lines in `specs/001-feature/spec.md` are checked as they are, no rewrite ([how](docs/writing-specs.md#specs-from-spec-kit)) |
 | 🔗 **Tests name requirements** | `// spec: login.R-002` on or above a test. Any language with comments |
 | ✅ **One check** | `specos check` runs the linked tests and marks each requirement ✓ pass, ✗ fail or · no test |
-| 🛑 **No early "done"** | The Stop hook blocks the agent while a spec it worked on is not met |
+| 🛑 **No early "done"** | `specos hook` can block the agent while a spec it worked on is not met (the plugin does not register it for now) |
 | 🎯 **Only what the agent touched** | Old failing specs never block unrelated work |
 | 🧭 **Agent tools** | MCP tools `spec_read` and `spec_status`; the specs are listed at session start |
 | 🔁 **No endless loops** | After 3 blocks in a row the agent may stop, and you are told what is still open |
@@ -159,7 +159,8 @@ specs/login.md  Login  2/5
 ```
 
 **4. The Stop hook runs the same check** on the specs the agent touched, and blocks the stop
-until every requirement and acceptance criterion passes.
+until every requirement and acceptance criterion passes. The plugin does not register this
+hook for now: it made sessions wait for minutes at every stop.
 
 ## 🧰 Commands
 

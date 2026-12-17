@@ -2,6 +2,8 @@
 
 The Claude Code plugin keeps the agent working until the specs it touched are met.
 
+For now the plugin registers no hooks: these requirements describe `specos hook`, which still exists for a hooks file that runs it.
+
 ## Requirements
 
 - R1: SessionStart tells the agent which specs exist and how tags and `specos check` work.

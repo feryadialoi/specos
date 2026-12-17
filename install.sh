@@ -138,7 +138,7 @@ fi
 
 say "installed $DIR/specos ($("$DIR/specos" --version))"
 
-# The plugin: SessionStart and Stop hooks and the MCP server, which run `specos` from PATH.
+# The plugin: the MCP server, which runs `specos` from PATH (its hooks are off for now).
 if [ "$PLUGIN_ON" = 1 ]; then
     if command -v claude >/dev/null 2>&1; then
         if has_marketplace; then

@@ -1,6 +1,6 @@
 {
   "name": "specos",
-  "description": "Specs for coding agents: numbered requirements linked to tests, and an agent that cannot stop until they pass.",
+  "description": "Specs for coding agents: numbered requirements linked to tests, checked through MCP tools.",
   "version": "0.1.0",
   "mcpServers": {
     "specos": { "command": "specos", "args": ["mcp"] }

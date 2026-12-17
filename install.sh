@@ -49,6 +49,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'specos install: %s\n' "$*" >&2; exit 1; }
 
 has_marketplace() { claude plugin marketplace list 2>/dev/null | grep -Eq "[[:space:]]${MARKETPLACE}[[:space:]]*$"; }
+has_plugin() { claude plugin list 2>/dev/null | grep -Fq "$PLUGIN"; }
 
 if [ "$UNINSTALL" = 1 ]; then
     if command -v claude >/dev/null 2>&1; then
@@ -146,7 +147,14 @@ if [ "$PLUGIN_ON" = 1 ]; then
         else
             claude plugin marketplace add "$MARKETPLACE_SOURCE" >/dev/null 2>&1 || true
         fi
-        if claude plugin install "$PLUGIN" >/dev/null 2>&1 || claude plugin update "$PLUGIN" >/dev/null 2>&1; then
+        # plugin.json has no version, so the plugin is versioned by its commit: update brings an
+        # installed plugin to this release, and a hook a release no longer ships goes with it.
+        if has_plugin; then
+            plugin_step=update
+        else
+            plugin_step=install
+        fi
+        if claude plugin "$plugin_step" "$PLUGIN" >/dev/null 2>&1; then
             say "plugin: Claude Code plugin $PLUGIN (restart Claude Code or run /reload-plugins)"
         else
             say "plugin: could not install it; in Claude Code run /plugin marketplace add $MARKETPLACE_SOURCE, then /plugin install $PLUGIN"

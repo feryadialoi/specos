@@ -255,6 +255,8 @@ stateDiagram-v2
 ## API
 
 ```openapi
+openapi: 3.1.0
+info: { title: Posts, version: 1.0.0 }
 paths:
   /posts:
     post:                                     # API-001
@@ -263,6 +265,8 @@ paths:
         '400': { description: Body too long } # API-003
 ```
 ```
+
+The OpenAPI block must start with `openapi` and `info`, because viewers such as MarkdownOS refuse to render it without them. SpecOS reads the ids either way.
 
 Mermaid comments must sit on their own line, so the id goes on the line above the diagram line it
 names; that line becomes the requirement's text. `%% FL-001: text` gives the text itself, which

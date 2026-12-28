@@ -25,6 +25,14 @@ pub fn serve(runner: &dyn Runner) -> Result<()> {
     Ok(())
 }
 
+/// What an agent is told when it connects, so a spec written by hand gets proper diagrams too.
+const INSTRUCTIONS: &str = "Start every spec with `specos new <name>`: the file it writes shows \
+the format of each part (C4 systems and deployment, ER data, sequence flows, flowchart decisions, \
+states, OpenAPI, HTTP messages, requirements). Fill in the parts that fit and delete the rest. \
+Diagrams are ```mermaid blocks and the API is an ```openapi block, never arrows drawn in text. \
+Before you hand a spec over, run `specos lint <spec>`, then look at each block drawn (`codeos \
+preview <file>`, or MarkdownOS) and check it against the requirements.";
+
 /// The reply to one JSON-RPC message, or nothing for a notification.
 pub fn handle(line: &str, runner: &dyn Runner) -> Option<Value> {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
@@ -37,6 +45,7 @@ pub fn handle(line: &str, runner: &dyn Runner) -> Option<Value> {
             "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "specos", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": INSTRUCTIONS,
         }),
         "ping" => json!({}),
         "tools/list" => json!({"tools": tools()}),
@@ -200,6 +209,16 @@ mod tests {
 
     fn rpc(method: &str, params: Value) -> String {
         json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string()
+    }
+
+    // spec: mcp.R3
+    #[test]
+    fn initialize_tells_the_agent_how_to_write_a_spec() {
+        let r = handle(&rpc("initialize", json!({})), &Fake::new(vec![])).unwrap();
+        let told = r["result"]["instructions"].as_str().unwrap();
+        for part in ["specos new", "```mermaid", "```openapi", "specos lint"] {
+            assert!(told.contains(part), "{part}");
+        }
     }
 
     #[test]

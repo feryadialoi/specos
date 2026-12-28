@@ -1,6 +1,7 @@
 //! Specs: markdown files under `specs/` whose list items `- R-001: ...` (or the older
 //! `- R1: ...`) are requirements, with acceptance criteria, success criteria and assumptions.
 
+use crate::diagram;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -111,6 +112,9 @@ pub struct Spec {
     pub assumptions: Vec<Requirement>,
     /// Mistakes in the file, such as a requirement id used twice.
     pub problems: Vec<String>,
+    /// Diagrams and API blocks that would not be drawn, or drawn wrong: the line and why.
+    #[serde(skip)]
+    pub bad_blocks: Vec<(usize, String)>,
 }
 
 impl Spec {
@@ -224,6 +228,9 @@ pub fn parse(id: &str, path: &str, text: &str) -> Spec {
     let mut parent: Option<(String, usize)> = None;
     // Acceptance criteria under no requirement, reported after the rest.
     let mut orphans: Vec<String> = Vec::new();
+    // The fenced block being read: its first line, what follows its fence, and its lines.
+    let mut block: Option<(usize, &str, Vec<&str>)> = None;
+    let mut bad_blocks = Vec::new();
     let mut add = |requirements: &mut Vec<Requirement>, rid: String, text: String, line: usize| {
         if requirements.iter().any(|r| r.id == rid) {
             problems.push(format!("{path}:{line}: {rid} is used twice"));
@@ -241,10 +248,19 @@ pub fn parse(id: &str, path: &str, text: &str) -> Spec {
     for (i, line) in text.lines().enumerate() {
         let trimmed = line.trim();
         if let Some(info) = trimmed.strip_prefix("```") {
+            match block.take() {
+                None => block = Some((i + 1, info, Vec::new())),
+                Some((start, info, body)) => {
+                    let found = diagram::problems(info, &body).into_iter();
+                    bad_blocks.extend(found.map(|(at, message)| (start + at, message)));
+                }
+            }
             fence = match fence {
-                Fence::None => match info.split_whitespace().next() {
-                    Some("mermaid") => Fence::Mermaid,
-                    Some("openapi") => Fence::OpenApi(ApiPlace::default()),
+                Fence::None => match info.split_whitespace().next().unwrap_or("") {
+                    language if diagram::is_diagram(language) => Fence::Mermaid,
+                    language if diagram::is_openapi(language) => {
+                        Fence::OpenApi(ApiPlace::default())
+                    }
                     _ => Fence::Other,
                 },
                 _ => Fence::None,
@@ -253,6 +269,9 @@ pub fn parse(id: &str, path: &str, text: &str) -> Spec {
             open = false;
             parent = None;
             continue;
+        }
+        if let Some((_, _, body)) = &mut block {
+            body.push(line);
         }
         match &mut fence {
             Fence::None => {}
@@ -355,6 +374,7 @@ pub fn parse(id: &str, path: &str, text: &str) -> Spec {
         success,
         assumptions,
         problems,
+        bad_blocks,
     }
 }
 
@@ -533,7 +553,7 @@ mod tests {
             \x20 %% F1: create a post\n\
             \x20 Reader->>API: POST /posts\n\
             ```\n\
-            ```mermaid\n\
+            ```c4\n\
             C4Context\n\
             \x20 %% I1\n\
             \x20 Rel(feed, mod, \"checks each post\", \"HTTP\")\n\

@@ -156,6 +156,9 @@ pub fn lint(specs: &[Spec]) -> Vec<Finding> {
                 .unwrap_or(1);
             out.push(finding("", line, p.clone()));
         }
+        for (line, message) in &spec.bad_blocks {
+            out.push(finding("", *line, message.clone()));
+        }
     }
     out
 }
@@ -229,11 +232,11 @@ mod tests {
     // spec: lint.R3
     #[test]
     fn an_operation_without_a_marked_response_is_a_finding() {
-        let spec = "# S\n\n```openapi\npaths:\n  /a:\n    get:  # A1\n      responses:\n        '200':\n          description: OK\n  /b:\n    get:  # A2\n      responses:\n        '200':  # A3\n          description: OK\n```\n";
+        let spec = "# S\n\n```openapi\nopenapi: 3.1.0\ninfo: { title: S, version: 1.0.0 }\npaths:\n  /a:\n    get:  # A1\n      responses:\n        '200':\n          description: OK\n  /b:\n    get:  # A2\n      responses:\n        '200':  # A3\n          description: OK\n```\n";
         assert_eq!(
             messages(spec),
             [
-                "6: A1: GET /a has no response marked; put `# A<n>` after the response it must return"
+                "8: A1: GET /a has no response marked; put `# A<n>` after the response it must return"
             ]
         );
     }

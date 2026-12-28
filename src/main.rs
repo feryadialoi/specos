@@ -1,6 +1,7 @@
 mod bend;
 mod cache;
 mod check;
+mod diagram;
 mod diff;
 mod hook;
 mod lint;
@@ -39,7 +40,8 @@ Usage:
       --strict [--base <ref>]       Also run each requirement new since <ref> (default main)
                                     with the changed code as it was there, and warn when its
                                     tests still pass
-  specos lint [<spec>...] [--json] Requirements a test cannot prove as written; exit 1 on any
+  specos lint [<spec>...] [--json] Requirements a test cannot prove as written, and diagrams or
+                                    API blocks that are not drawn right; exit 1 on any
       --annotate                    Also print them as GitHub warnings
   specos diff [--base <ref>] [--json] Requirements and laws added, changed or removed since
                                     <ref> (default main); exit 1 when one was removed or a
@@ -334,30 +336,17 @@ fn new_spec(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// A new spec: requirements with their acceptance criteria, success criteria and assumptions.
+/// A new spec: every part a design can have, each with a block that is drawn, then requirements
+/// with their acceptance criteria, success criteria and assumptions.
 fn template(title: &str) -> String {
-    format!(
-        "# {title}\n\n\
-         What this feature is for, in a sentence or two.\n\n\
-         ## Requirements\n\n\
-         - R-001: \n\
-         \x20 Why: \n\
-         \x20 - AC-001: Given ..., when ..., then ...\n\
-         - R-002: \n\n\
-         ## Success criteria\n\n\
-         Measured by a tagged test such as a benchmark; never blocks.\n\n\
-         - SC-001: \n\n\
-         ## Assumptions\n\n\
-         Taken as true; never tested.\n\n\
-         - AS-001: \n"
-    )
+    diagram::TEMPLATE.replace("{title}", title)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // spec: format.R-017
+    // spec: format.R-017, lint.R6
     #[test]
     fn a_new_spec_has_criteria_success_criteria_and_assumptions() {
         let text = template("Login");
@@ -370,12 +359,45 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            [("R-001", None), ("AC-001", Some("R-001")), ("R-002", None)]
+            [
+                ("IN-001", None),
+                ("FL-001", None),
+                ("ST-001", None),
+                ("ST-002", None),
+                ("API-001", None),
+                ("API-002", None),
+                ("API-003", None),
+                ("R-001", None),
+                ("AC-001", Some("R-001")),
+                ("R-002", None),
+            ]
         );
         assert_eq!(spec.success[0].id, "SC-001");
         assert_eq!(spec.assumptions[0].id, "AS-001");
         assert!(spec.problems.is_empty(), "{:?}", spec.problems);
+        // Each of the eight blocks is reported until it is filled in or deleted, and has no other
+        // problem: an edit that keeps its shape leaves no finding.
+        assert_eq!(spec.bad_blocks.len(), 8, "{:?}", spec.bad_blocks);
+        let mut filled = text.clone();
+        for (from, to) in [
+            ("This service", "Login"),
+            ("PARENT", "ACCOUNT"),
+            ("Question", "Locked"),
+            ("event", "sign in"),
+            ("First\"", "Ada\""),
+        ] {
+            filled = filled.replace(from, to);
+        }
+        let filled = spec::parse("login", "specs/login.md", &filled);
+        assert!(filled.bad_blocks.is_empty(), "{:?}", filled.bad_blocks);
         for section in [
+            "## Systems",
+            "## Deployment",
+            "## Data",
+            "## Flows",
+            "## Decisions",
+            "## States",
+            "## API",
             "## Requirements",
             "## Success criteria",
             "## Assumptions",

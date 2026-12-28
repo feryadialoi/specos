@@ -34,5 +34,5 @@ Ids that read on their own (`R-001`, `AC-001`), Given/When/Then acceptance crite
 
 - R-015: `specos lint` reports a requirement or criterion holding `[NEEDS CLARIFICATION`, since no test can prove it until a person answers.
 - R-016: `specos migrate [<spec>...]` rewrites old ids to new ones with the same number (`R3` to `R-003`, `S1` to `ST-001`, `F1` to `FL-001`, `I1` to `IN-001`, `A1` to `API-001`) in the spec, in every tag naming them and in LAWS.bend tags; `--dry-run` prints the changes and writes nothing.
-- R-017: `specos new <name>` writes a spec in the new format, with sections for requirements and their acceptance criteria, success criteria and assumptions.
+- R-017: `specos new <name>` writes a spec in the new format, with a drawn block for each part of a design (C4 systems and deployment, ER data, sequence flow, flowchart decision, states, OpenAPI, HTTP message) and sections for requirements and their acceptance criteria, success criteria and assumptions.
 - R-018: SessionStart describes the new ids, acceptance criteria, success criteria and assumptions, and that only success criteria and assumptions do not block Stop.

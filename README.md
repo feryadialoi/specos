@@ -92,7 +92,7 @@ recorded before the `R-001` ids; old ids such as `R1` still work.)
 | 🔁 **No endless loops** | After 3 blocks in a row the agent may stop, and you are told what is still open |
 | 🧮 **Proofs with Bend** | Tag a Bend law with a requirement; `specos check` shows it holds, broken or unproven ([how](docs/bend.md)) |
 | 🏗️ **CI ready** | A GitHub Action runs `specos check` and fails the build when a requirement is not met, with a job summary, annotations on the failing lines and a traceability page ([CI](docs/ci.md)) |
-| 🧹 **Precise specs** | `specos lint` flags vague requirements; `specos diff` fails a change that removes a requirement or restates a law |
+| 🧹 **Precise specs** | `specos lint` flags vague requirements and diagrams or API blocks that are not drawn right; `specos diff` fails a change that removes a requirement or restates a law |
 | 🕳️ **No hollow proofs** | A skipped test proves nothing, and `--strict` warns when a new requirement's tests pass without the change |
 
 ## 🚀 Quickstart
@@ -170,7 +170,7 @@ hook for now: it made sessions wait for minutes at every stop.
 | `specos list` | The specs and how many requirements each has |
 | `specos show <spec>` | A spec and the tests linked to each requirement |
 | `specos check [<spec>...]` | Run the linked tests; exit 0 when every requirement passes |
-| `specos lint` | Requirements a test cannot prove as written, such as "fast" with no number |
+| `specos lint` | Requirements a test cannot prove as written, such as "fast" with no number, and diagrams or API blocks that are not drawn right |
 | `specos diff --base main` | Requirements and laws added, changed or removed; exit 1 when one was weakened |
 | `specos migrate [--dry-run]` | Rewrite old ids (`R3`, `S1`) to the new ones (`R-003`, `ST-001`) in the specs, tags and laws |
 

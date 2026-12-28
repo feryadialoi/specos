@@ -9,7 +9,7 @@ holds `specs/`.
 | `specos list [--json]` | The specs and their requirement counts | 0 |
 | `specos show <spec> [--json]` | A spec and the tests linked to each requirement, without running them | 0 |
 | `specos check [<spec>...] [--json]` | Run the linked tests and report each requirement | 0 all pass, 1 not |
-| `specos lint [<spec>...] [--json]` | Requirements a test cannot prove as written | 0 none, 1 any |
+| `specos lint [<spec>...] [--json]` | Requirements a test cannot prove as written, diagrams and API blocks not drawn right | 0 none, 1 any |
 | `specos diff [--base <ref>] [--json]` | Requirements and laws added, changed or removed since `<ref>` | 0, or 1 when one was removed or a law restated |
 | `specos migrate [<spec>...] [--dry-run]` | Rewrite old ids (`R3`, `S1`, ...) to new ones (`R-003`, `ST-001`, ...) in the specs, their tags and LAWS.bend | 0, or 2 when a new id would clash |
 | `specos hook` | The Claude Code hooks; reads the hook JSON on stdin | 0 |
@@ -28,8 +28,9 @@ $ specos new auth/reset-password
 ```
 
 Creates the folders it needs. Without a `specs/` folder above the current folder, it creates
-one in the current folder. The file has sections for requirements with a `Why:` line and an
-acceptance criterion, success criteria and assumptions; see
+one in the current folder. The file has an example block for each part of a design (diagrams,
+OpenAPI, an HTTP message), then requirements with a `Why:` line and an acceptance criterion,
+success criteria and assumptions; see
 [Writing specs](writing-specs.md#start-a-spec).
 
 ## `specos list`
@@ -216,6 +217,10 @@ specs/orders.md:41  A3: GET /orders has no response marked; put `# A<n>` after t
 | No text | A requirement such as `- R-001:` with nothing after it |
 | Needs clarification | A requirement or success criterion holding `[NEEDS CLARIFICATION` (spec-kit's marker), not in quotes: no test can prove it until a person answers |
 | Unanswered operation | An `API-` (or `A`) id on an OpenAPI operation, and none on any of its responses |
+| Drawn in text | Arrows such as `──►` or `a --> b` in a code block with no language, or `text` |
+| Starter left | A block still as `specos new` wrote it |
+| Diagram not drawn | It is empty, starts with an unknown type, or a C4 relation names something not declared |
+| API block not drawn right | OpenAPI that is not valid YAML, lacks `openapi`, `info` or `paths`, has a `$ref` to nothing, or a text cut off at an unquoted comma |
 | Spec problem | An id used twice, or an acceptance criterion under no requirement |
 
 `--annotate` prints each as a GitHub warning.

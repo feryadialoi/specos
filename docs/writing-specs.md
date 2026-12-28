@@ -10,34 +10,24 @@ specos new login            # specs/login.md
 specos new auth/reset       # specs/auth/reset.md
 ```
 
-The file starts as:
+The file has a filled-in example of every part a design can have, each as a block that GitHub or
+MarkdownOS draws:
 
-```markdown
-# Login
+| Part | Block |
+|---|---|
+| Systems | ```` ```mermaid ```` `C4Context` |
+| Deployment | ```` ```mermaid ```` `C4Deployment` |
+| Data | ```` ```mermaid ```` `erDiagram` |
+| Flows | ```` ```mermaid ```` `sequenceDiagram` |
+| Decisions | ```` ```mermaid ```` `flowchart` |
+| States | ```` ```mermaid ```` `stateDiagram-v2` |
+| API | ```` ```openapi ```` and an ```` ```http ```` message |
+| Requirements, success criteria, assumptions | list items with ids |
 
-What this feature is for, in a sentence or two.
-
-## Requirements
-
-- R-001: 
-  Why: 
-  - AC-001: Given ..., when ..., then ...
-- R-002: 
-
-## Success criteria
-
-Measured by a tagged test such as a benchmark; never blocks.
-
-- SC-001: 
-
-## Assumptions
-
-Taken as true; never tested.
-
-- AS-001: 
-```
-
-Fill in the purpose, then the requirements. Delete the lines and sections you do not need.
+Fill in the parts that fit and delete the rest: most features need two or three diagrams, not
+all of them. `specos lint` reports an example nobody filled in, a diagram drawn with text arrows,
+and a block that would not be drawn right. It cannot tell whether a diagram says the right thing,
+so look at it drawn (`mdos <file>` or `codeos preview <file>`) next to the requirements.
 
 ## The ids
 
